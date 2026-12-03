@@ -67,6 +67,9 @@ fun TripDetailScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val tripRepo = viewModel.recordingManager.tripRepository
+    val fuelTick by viewModel.fuelLogRepository.changeTick.collectAsState()
+    val fuelLogs = remember(fuelTick) { viewModel.fuelLogRepository.entries() }
+    val bunkRecords = remember(fuelTick) { BunkNozzleStore.getAll(context) }
 
     var trip by remember { mutableStateOf<TripEntity?>(null) }
     var samples by remember { mutableStateOf<List<TelemetrySampleEntity>>(emptyList()) }
@@ -378,10 +381,13 @@ fun TripDetailScreen(
                             fuelBatchComparison = fuelBatchComparison,
                             altitudeBlankReason = altitudeBlankReason,
                             userOverride = userOverride,
+                            fuelLogs = fuelLogs,
+                            bunkRecords = bunkRecords,
                             onToggleDriveMode = onToggleDriveMode,
                             onUpdateAcState = onUpdateAcState,
                             onUpdateFuelTag = { st, gr, ad, ml ->
                                 viewModel.setTripFuelTag(tripId, st, gr, ad, ml)
+                                userOverride = com.example.data.TripUserOverrideStore.get(context, tripId)
                             },
                             onUpdateAltitude = { maxAlt, minAlt ->
                                 viewModel.updateTripAltitudeIfMissing(tripId, maxAlt, minAlt)
@@ -672,6 +678,8 @@ private fun TripOverviewView(
     /** Why the altitude column is blank, when it is. Computed by the caller from the location grants. */
     altitudeBlankReason: String? = null,
     userOverride: com.example.data.TripUserOverride = com.example.data.TripUserOverride(trip?.id ?: ""),
+    fuelLogs: List<com.example.data.FuelLogCodec.FuelEntry> = emptyList(),
+    bunkRecords: List<com.example.data.RefuelBunkRecord> = emptyList(),
     onToggleDriveMode: (String) -> Unit = {},
     onUpdateAcState: (String?, Boolean) -> Unit = { _, _ -> },
     onUpdateFuelTag: (String, String, String?, Double?) -> Unit = { _, _, _, _ -> },
@@ -732,10 +740,10 @@ private fun TripOverviewView(
     }
 
     var showFuelTagDialog by remember { mutableStateOf(false) }
-    val fuelTag = remember(trip.id, userOverride, validStartMs) {
+    val fuelTag = remember(trip.id, userOverride, validStartMs, fuelLogs, bunkRecords) {
         com.example.analysis.FuelBrandTagger.resolveFuelTag(
             tripStartMs = validStartMs ?: trip.startTimestamp,
-            userOverride = userOverride
+            userOverride = userOverride, fuelLogs = fuelLogs, bunkRecords = bunkRecords
         )
     }
 

@@ -115,15 +115,26 @@ fun RecordingsScreen(
 
     // Monthly Price Card & Day-Wise Grouping Aggregator (owner request 2026-09-30)
     val carpoolTick by viewModel.carpoolRepository.changeTick.collectAsState()
+    val fuelTick by viewModel.fuelLogRepository.changeTick.collectAsState()
+    val fuelTagTick by viewModel.fuelTagChangeTick.collectAsState()
+    val fuelLogs = remember(fuelTick) { viewModel.fuelLogRepository.entries() }
+    val bunkRecords = remember(fuelTick) { com.example.data.BunkNozzleStore.getAll(context) }
+    val fuelTagsById = remember(allSavedRecordings, fuelLogs, bunkRecords, fuelTagTick) {
+        allSavedRecordings.associate { rec ->
+            val id = rec.metadata.sessionId
+            val start = com.example.data.RecordTime.parseMillis(rec.metadata.startTimeUtc) ?: rec.jsonFile.lastModified()
+            id to FuelBrandTagger.resolveFuelTag(start, com.example.data.TripUserOverrideStore.get(context, id), fuelLogs, bunkRecords)
+        }
+    }
     var aggregationResult by remember { mutableStateOf<DailyTripCostAggregator.AggregationResult?>(null) }
     var selectedMonthIndex by remember { mutableStateOf(0) }
     var viewAllMonths by remember { mutableStateOf(false) }
     var carpoolTargetTrip by remember { mutableStateOf<DailyTripCostAggregator.DayTripItem?>(null) }
-    var fuelTagTargetTrip by remember { mutableStateOf<DailyTripCostAggregator.DayTripItem?>(null) }
+    var fuelTagTargetTrip by remember { mutableStateOf<Pair<String, FuelBrandTagger.FuelTagInfo>?>(null) }
     var showFillGapDialog by remember { mutableStateOf(false) }
     var gapToFill by remember { mutableStateOf<DailyTripCostAggregator.DayTripItem?>(null) }
 
-    LaunchedEffect(savedRecordings, tripRows, carpoolTick) {
+    LaunchedEffect(savedRecordings, tripRows, carpoolTick, fuelTick, fuelTagTick) {
         val res = runCatching { viewModel.loadDayWiseAggregation() }.getOrNull()
         aggregationResult = res
         if (res != null) {
@@ -720,6 +731,7 @@ fun RecordingsScreen(
                                     RecordingItemCard(
                                         recording = rec,
                                         tripItem = tripItem,
+                                        resolvedFuelTag = fuelTagsById[rec.metadata.sessionId],
                                         children = childrenByParent[rec.metadata.sessionId].orEmpty(),
                                         onOpenChild = onNavigateToTripDetail,
                                         loadOdo = { viewModel.loadOdometerPoints(rec) },
@@ -750,7 +762,7 @@ fun RecordingsScreen(
                                         onRename = { renamingRecording = rec },
                                         onDelete = { deletingRecording = rec },
                                         onAddOrEditCarpool = { carpoolTargetTrip = tripItem },
-                                        onEditFuelTag = { fuelTagTargetTrip = tripItem }
+                                        onEditFuelTag = { fuelTagsById[rec.metadata.sessionId]?.let { fuelTagTargetTrip = rec.metadata.sessionId to it } }
                                     )
                                 }
                             }
@@ -794,6 +806,7 @@ fun RecordingsScreen(
                         RecordingItemCard(
                             recording = rec,
                             tripItem = null,
+                            resolvedFuelTag = fuelTagsById[rec.metadata.sessionId],
                             children = childrenByParent[rec.metadata.sessionId].orEmpty(),
                             onOpenChild = onNavigateToTripDetail,
                             loadOdo = { viewModel.loadOdometerPoints(rec) },
@@ -824,7 +837,7 @@ fun RecordingsScreen(
                             onRename = { renamingRecording = rec },
                             onDelete = { deletingRecording = rec },
                             onAddOrEditCarpool = null,
-                            onEditFuelTag = null
+                            onEditFuelTag = { fuelTagsById[rec.metadata.sessionId]?.let { fuelTagTargetTrip = rec.metadata.sessionId to it } }
                         )
                     }
                 }
@@ -1038,13 +1051,12 @@ fun RecordingsScreen(
     }
 
     // Fuel Tag Selector Dialog
-    fuelTagTargetTrip?.let { tripItem ->
-        val currentTag = tripItem.fuelTag ?: FuelBrandTagger.resolveFuelTag(tripItem.startMs)
+    fuelTagTargetTrip?.let { (tripId, currentTag) ->
         FuelTagSelectorDialog(
             currentTag = currentTag,
             onDismiss = { fuelTagTargetTrip = null },
             onTagSelected = { station, grade, additive, dosageMl ->
-                viewModel.setTripFuelTag(tripItem.tripId, station, grade, additive, dosageMl)
+                viewModel.setTripFuelTag(tripId, station, grade, additive, dosageMl)
                 fuelTagTargetTrip = null
                 Toast.makeText(context, "Fuel tag updated to $station ($grade)", Toast.LENGTH_SHORT).show()
             }
@@ -1065,6 +1077,11 @@ fun RecordingsScreen(
                 viewModel.createManualTrip(request)
                 showFillGapDialog = false
                 gapToFill = null
+            },
+            onSaveService = { request ->
+                viewModel.logServiceInspection(request)
+                showFillGapDialog = false
+                gapToFill = null
             }
         )
     }
@@ -1075,6 +1092,7 @@ fun RecordingsScreen(
 fun RecordingItemCard(
     recording: SavedRecording,
     tripItem: com.example.analysis.DailyTripCostAggregator.DayTripItem? = null,
+    resolvedFuelTag: FuelBrandTagger.FuelTagInfo? = null,
     children: List<com.example.data.db.entities.TripEntity> = emptyList(),
     onOpenChild: (String) -> Unit = {},
     loadOdo: (suspend () -> List<com.example.analysis.TripFuelSummary.SamplePoint>)? = null,
@@ -1197,7 +1215,7 @@ fun RecordingItemCard(
 
                         // Fuel Used Tag (e.g. Nayara X95 + mileX, IOCL XP95, Jio-bp, Shell)
                         val startMs = tripItem?.startMs ?: com.example.data.RecordTime.parseMillis(meta.startTimeUtc) ?: recording.jsonFile.lastModified()
-                        val fuelTag = tripItem?.fuelTag ?: FuelBrandTagger.resolveFuelTag(startMs)
+                        val fuelTag = resolvedFuelTag ?: tripItem?.fuelTag ?: FuelBrandTagger.resolveFuelTag(startMs)
                         FuelBrandBadge(
                             fuelTag = fuelTag,
                             onClick = onEditFuelTag
@@ -1276,7 +1294,7 @@ fun RecordingItemCard(
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace
                                 )
-                                tripItem.fuelTag?.let { ft ->
+                                (resolvedFuelTag ?: tripItem.fuelTag)?.let { ft ->
                                     Text(
                                         text = "· ⛽ ${ft.displayBadge}",
                                         style = MaterialTheme.typography.bodySmall,

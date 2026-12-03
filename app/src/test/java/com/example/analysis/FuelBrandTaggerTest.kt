@@ -28,7 +28,7 @@ class FuelBrandTaggerTest {
 
         val fill1 = FuelLogCodec.FuelEntry(
             idMs = now - 3600_000L,
-            dateUtc = "2026-10-03T10:00:00Z",
+            dateUtc = com.example.data.RecordTime.stamp(now - 3600_000L),
             liters = 42.0,
             pricePerL = 108.5,
             odometerKm = 4200.0,
@@ -41,7 +41,7 @@ class FuelBrandTaggerTest {
 
         val fill0 = FuelLogCodec.FuelEntry(
             idMs = now - 86400_000L * 4,
-            dateUtc = "2026-09-29T10:00:00Z",
+            dateUtc = com.example.data.RecordTime.stamp(now - 86400_000L * 4),
             liters = 40.0,
             pricePerL = 108.5,
             odometerKm = 3800.0,
@@ -76,7 +76,7 @@ class FuelBrandTaggerTest {
         assertEquals("X95", tag1.grade)
         assertTrue(tag1.hasAdditive)
         assertEquals("Dorf Ketal mileX", tag1.additiveName)
-        assertEquals("Nayara X95 + mileX", tag1.displayBadge)
+        assertEquals("Last fill: Nayara X95 + mileX", tag1.displayBadge)
 
         // Drive during previous IOCL tank
         val tag0 = FuelBrandTagger.resolveFuelTag(
@@ -90,7 +90,33 @@ class FuelBrandTaggerTest {
         assertEquals("IOCL", tag0.stationName)
         assertEquals("XP95", tag0.grade)
         assertFalse(tag0.hasAdditive)
-        assertEquals("IOCL XP95", tag0.displayBadge)
+        assertEquals("Last fill: IOCL XP95", tag0.displayBadge)
+    }
+
+    @Test
+    fun `no logs or only a later fill never invents Nayara or mileX`() {
+        val unknown = FuelBrandTagger.resolveFuelTag(1000)
+        assertEquals("Fuel not recorded", unknown.displayBadge)
+        assertFalse(unknown.hasAdditive)
+        val future = FuelLogCodec.FuelEntry(2000, "", 10.0, 100.0, null, "Nayara", "X95", "", additive = "mileX")
+        assertEquals("Fuel not recorded", FuelBrandTagger.resolveFuelTag(1000, fuelLogs = listOf(future)).displayBadge)
+    }
+
+    @Test
+    fun `backdated fill date not creation id determines trip label`() {
+        val earlier = FuelLogCodec.FuelEntry(9000, com.example.data.RecordTime.stamp(1_700_000_000_000L), 10.0, 100.0, null, "IOCL", "UNKNOWN", "")
+        val later = FuelLogCodec.FuelEntry(1000, com.example.data.RecordTime.stamp(1_700_100_000_000L), 10.0, 100.0, null, "Shell", "V-Power", "")
+        val tag = FuelBrandTagger.resolveFuelTag(1_700_050_000_000L, fuelLogs = listOf(later, earlier))
+        assertEquals("Last fill: IOCL", tag.displayBadge)
+        assertFalse(tag.hasAdditive)
+    }
+
+    @Test
+    fun `blank station and unknown grade are not fabricated`() {
+        val fill = FuelLogCodec.FuelEntry(1000, "", 10.0, 100.0, null, "", "UNKNOWN", "")
+        val tag = FuelBrandTagger.resolveFuelTag(2000, fuelLogs = listOf(fill))
+        assertEquals("Last fill: Fuel station not recorded", tag.displayBadge)
+        assertFalse(tag.hasAdditive)
     }
 
     @Test

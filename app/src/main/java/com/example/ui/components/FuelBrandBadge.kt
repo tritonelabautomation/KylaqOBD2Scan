@@ -130,8 +130,8 @@ fun FuelTagSelectorDialog(
                                     FuelBrand.NAYARA -> {
                                         stationName = "Nayara Energy"
                                         fuelGrade = "X95"
-                                        additiveName = "Dorf Ketal mileX"
-                                        dosageMl = "5.0"
+                                        additiveName = ""
+                                        dosageMl = ""
                                     }
                                     FuelBrand.IOCL -> {
                                         stationName = "IOCL"

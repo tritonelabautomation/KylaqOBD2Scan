@@ -425,6 +425,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         triggerImmediateBackup()
     }
 
+    /**
+     * Saves the Service Inspection tab of `FillMissingTripDialog`.
+     *
+     * Every ticked task becomes one maintenance ledger line - the same record the health board
+     * already reads - so a workshop bill logged here immediately changes the due state, the
+     * ledger export and the cost history. It deliberately does NOT create a trip: a service
+     * visit is not a drive, and a synthesised 0 km drive would corrupt economy and cost/km.
+     *
+     * The odometer is only advanced when the owner actually typed it, matching
+     * [setMaintenanceOdo]; a blank field must not overwrite a known reading with zero.
+     */
+    fun logServiceInspection(request: com.example.ui.components.ServiceInspectionRequest) {
+        if (request.entries.isEmpty()) return
+        var saved = 0
+        request.entries.forEach { entry ->
+            if (entry.itemId.isBlank()) return@forEach
+            maintenanceRepository.log(
+                com.example.data.MaintenanceCatalog.ServiceLog(
+                    itemId = entry.itemId,
+                    // RecordTime is the one sanctioned clock: IST with an explicit offset.
+                    dateUtc = com.example.data.RecordTime.stamp(entry.dateMs),
+                    dateMs = entry.dateMs,
+                    odometerKm = entry.odometerKm,
+                    cost = entry.invoiceCostRupees,
+                    rating = null,
+                    notes = entry.toServiceNotes(),
+                    billUri = entry.invoicePdfUri
+                )
+            )
+            saved++
+        }
+        if (saved == 0) return
+        request.odometerKm?.let { maintenanceRepository.setCurrentOdometerKm(it) }
+        _mergeNotice.value = if (saved == 1) {
+            "Service inspection logged" + request.totalInvoiceCostRupees.let {
+                if (it > 0.0) String.format(java.util.Locale.US, " (₹%.2f)", it) else ""
+            }
+        } else {
+            "$saved service tasks logged"
+        }
+        triggerImmediateBackup()
+    }
+
     suspend fun tripTitleMap(): Map<String, String> =
         recordingManager.tripRepository.allTripsChronological().associate { it.id to it.title }
 
@@ -643,6 +686,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         success
     }
 
+    private val _fuelTagChangeTick = MutableStateFlow(0L)
+    val fuelTagChangeTick: StateFlow<Long> = _fuelTagChangeTick.asStateFlow()
+
     fun setTripFuelTag(tripId: String, station: String, grade: String, additive: String?, dosageMl: Double?) {
         val ctx = getApplication<Application>()
         val current = com.example.data.TripUserOverrideStore.get(ctx, tripId)
@@ -654,6 +700,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             fuelAdditive = additive
         )
         com.example.data.TripUserOverrideStore.save(ctx, updated)
+        _fuelTagChangeTick.value += 1
         viewModelScope.launch {
             recordingManager.loadSavedRecordings()
             triggerImmediateBackup()
@@ -2824,17 +2871,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (saved != null) {
                     maintenanceRepository.setCurrentOdometerKm(request.endOdometerKm)
-                    if (request.serviceBay) {
-                        maintenanceRepository.log(com.example.data.MaintenanceCatalog.ServiceLog(
-                            itemId = if (request.pollenFilter) "cabin_filter" else "Service / Bay Run",
-                            dateUtc = com.example.data.RecordTime.stamp(request.startTimestampMs),
-                            dateMs = request.startTimestampMs,
-                            odometerKm = request.endOdometerKm,
-                            cost = request.invoiceCost,
-                            notes = request.notes,
-                            billUri = request.billUri
-                        ))
-                    }
                     triggerImmediateBackup()
                     _mergeNotice.value = "Created trip '${request.title}' (+${String.format(java.util.Locale.US, "%.1f", request.distanceKm)} km). Gap successfully filled."
                 } else {

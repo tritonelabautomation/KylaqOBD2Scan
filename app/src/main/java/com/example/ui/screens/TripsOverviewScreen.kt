@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -72,6 +73,11 @@ fun TripsOverviewScreen(
     onOpenSettings: () -> Unit = {}
 ) {
     val repo = viewModel.recordingManager.tripRepository
+    val context = LocalContext.current
+    val fuelTick by viewModel.fuelLogRepository.changeTick.collectAsState()
+    val fuelTagTick by viewModel.fuelTagChangeTick.collectAsState()
+    val fuelLogs = remember(fuelTick) { viewModel.fuelLogRepository.entries() }
+    val bunkRecords = remember(fuelTick) { com.example.data.BunkNozzleStore.getAll(context) }
     var weekOffset by remember { mutableStateOf(0) }
     var overview by remember { mutableStateOf<WeeklyTripOverview.WeekOverview?>(null) }
     var weekFuel by remember { mutableStateOf(Triple(0.0, 0.0, 0.0)) } // litres, cost, price
@@ -289,7 +295,14 @@ fun TripsOverviewScreen(
                 } else {
                     ov.trips.groupBy { it.startMs / 86_400_000L }.forEach { (_, dayTrips) ->
                         item { Text(dayHeader(dayTrips.first().startMs), color = TtGray, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp)) }
-                        items(dayTrips) { trip -> TripRow(trip, weekFuel.third, onOpenTrip) }
+                        items(dayTrips) { trip ->
+                            val tag = remember(trip.tripId, trip.startMs, fuelLogs, bunkRecords, fuelTagTick) {
+                                com.example.analysis.FuelBrandTagger.resolveFuelTag(
+                                    trip.startMs, com.example.data.TripUserOverrideStore.get(context, trip.tripId), fuelLogs, bunkRecords
+                                )
+                            }
+                            TripRow(trip, weekFuel.third, tag, onOpenTrip)
+                        }
                     }
                 }
 
@@ -316,6 +329,10 @@ fun TripsOverviewScreen(
             onDismiss = { showFillGapDialog = false },
             onSave = { request ->
                 viewModel.createManualTrip(request)
+                showFillGapDialog = false
+            },
+            onSaveService = { request ->
+                viewModel.logServiceInspection(request)
                 showFillGapDialog = false
             }
         )
@@ -383,9 +400,8 @@ fun BandStrip(fractions: List<Double>) {
 }
 
 @Composable
-private fun TripRow(trip: WeeklyTripOverview.TripCard, price: Double, onOpenTrip: (String) -> Unit) {
+private fun TripRow(trip: WeeklyTripOverview.TripCard, price: Double, fuelTag: com.example.analysis.FuelBrandTagger.FuelTagInfo, onOpenTrip: (String) -> Unit) {
     val timeFmt = remember { com.example.data.RecordTime.formatter("HH:mm") }
-    val fuelTag = remember(trip.startMs) { com.example.analysis.FuelBrandTagger.resolveFuelTag(trip.startMs) }
     Column(Modifier.fillMaxWidth().background(TtInner, RoundedCornerShape(14.dp)).clickable { onOpenTrip(trip.tripId) }.padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             GradientRing(score = trip.score, size = 42.dp, stroke = 3.5.dp, numberSp = 13)

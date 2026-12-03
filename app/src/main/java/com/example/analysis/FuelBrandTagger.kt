@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import com.example.data.FuelLogCodec
 import com.example.data.RefuelBunkRecord
 import com.example.data.TripUserOverride
+import com.example.data.RecordTime
 import java.util.Locale
 
 /**
@@ -44,18 +45,20 @@ object FuelBrandTagger {
         val grade: String,
         val additiveName: String? = null,
         val additiveDosageMl: Double? = null,
-        val pricePerL: Double = 108.5,
-        val isManualOverride: Boolean = false
+        val pricePerL: Double = 0.0,
+        val isManualOverride: Boolean = false,
+        val isLastLoggedFill: Boolean = false
     ) {
         val hasAdditive: Boolean
             get() = !additiveName.isNullOrBlank() && !additiveName.equals("None", ignoreCase = true)
 
         val shortBrandName: String
-            get() = brand.displayName
+            get() = if (brand == FuelBrand.GENERIC && stationName.isNotBlank()) stationName else brand.displayName
 
         /** Formatted badge label: "Nayara X95 + mileX", "IOCL XP95", "Jio-bp Petrol" */
         val displayBadge: String
             get() = buildString {
+                if (isLastLoggedFill) append("Last fill: ")
                 append(shortBrandName)
                 if (grade.isNotBlank() && !grade.equals(FuelLogCodec.GRADE_UNKNOWN, ignoreCase = true)) {
                     append(" ").append(grade)
@@ -73,7 +76,7 @@ object FuelBrandTagger {
         val fullStationAndGrade: String
             get() = buildString {
                 append(stationName)
-                if (grade.isNotBlank()) append(" (").append(grade).append(")")
+                if (grade.isNotBlank() && !grade.equals(FuelLogCodec.GRADE_UNKNOWN, true)) append(" (").append(grade).append(")")
                 if (hasAdditive && !additiveName.isNullOrBlank()) {
                     append(" + ").append(additiveName)
                     additiveDosageMl?.let { append(" [").append(String.format(Locale.US, "%.0fml", it)).append("]") }
@@ -108,58 +111,48 @@ object FuelBrandTagger {
         fuelLogs: List<FuelLogCodec.FuelEntry> = emptyList(),
         bunkRecords: List<RefuelBunkRecord> = emptyList()
     ): FuelTagInfo {
-        // 1. Check if driver manually tagged/overrode the fuel on this trip
+        // A driver's explicit tag wins over an inferred last fill.
         if (userOverride != null && (!userOverride.fuelStation.isNullOrBlank() || !userOverride.fuelBrand.isNullOrBlank())) {
-            val station = userOverride.fuelStation ?: userOverride.fuelBrand ?: "Petrol Pump"
-            val brand = detectBrand(station)
-            val grade = userOverride.fuelGrade ?: brand.defaultGrade
-            val additive = userOverride.fuelAdditive
+            val station = userOverride.fuelStation?.takeIf { it.isNotBlank() }
+                ?: userOverride.fuelBrand.orEmpty()
             return FuelTagInfo(
                 stationName = station,
-                brand = brand,
-                grade = grade,
-                additiveName = additive,
+                brand = detectBrand(station),
+                grade = userOverride.fuelGrade?.takeIf { it.isNotBlank() } ?: FuelLogCodec.GRADE_UNKNOWN,
+                additiveName = userOverride.fuelAdditive,
                 isManualOverride = true
             )
         }
 
-        // 2. Automatically map to the latest active refuel before or at the trip start
-        val sortedFills = fuelLogs.sortedByDescending { it.idMs }
-        val activeFill = sortedFills.firstOrNull { it.idMs <= tripStartMs + 3600_000L } ?: sortedFills.firstOrNull()
-        val activeBunk = bunkRecords.firstOrNull { it.idMs == activeFill?.idMs }
-
+        // idMs is an identifier, not necessarily the fill date (a backdated entry can be
+        // entered today). Never attribute a future fill to an earlier trip.
+        fun fillTime(fill: FuelLogCodec.FuelEntry): Long = RecordTime.parseMillis(fill.dateUtc) ?: fill.idMs
+        fun bunkTime(bunk: RefuelBunkRecord): Long = RecordTime.parseMillis(bunk.timestampUtc) ?: bunk.idMs
+        val activeFill = fuelLogs.filter { fillTime(it) <= tripStartMs }.maxByOrNull { fillTime(it) }
+        val pairedBunk = activeFill?.let { fill -> bunkRecords.firstOrNull { it.idMs == fill.idMs } }
+        val standaloneBunk = bunkRecords.filter { bunkTime(it) <= tripStartMs }
+            .maxByOrNull { bunkTime(it) }
+        if (standaloneBunk != null && (activeFill == null || bunkTime(standaloneBunk) > fillTime(activeFill))) {
+            val station = standaloneBunk.stationName.ifBlank { "Fuel station not recorded" }
+            return FuelTagInfo(station, detectBrand(station),
+                standaloneBunk.fuelGrade.takeIf { it.isNotBlank() } ?: FuelLogCodec.GRADE_UNKNOWN,
+                standaloneBunk.additiveName, standaloneBunk.additiveDosageMl, standaloneBunk.pricePerL,
+                isLastLoggedFill = true)
+        }
         if (activeFill != null) {
-            val station = activeFill.station.ifBlank { activeBunk?.stationName ?: "Nayara Energy" }
-            val brand = detectBrand(station)
-            val grade = if (activeFill.grade.isNotBlank() && activeFill.grade != FuelLogCodec.GRADE_UNKNOWN) {
-                activeFill.grade
-            } else {
-                activeBunk?.fuelGrade ?: brand.defaultGrade
-            }
-            val additive = activeFill.additive ?: activeBunk?.additiveName
-            val dosage = activeFill.additiveDosageMl ?: activeBunk?.additiveDosageMl
-
+            val station = activeFill.station.ifBlank { pairedBunk?.stationName.orEmpty() }
+                .ifBlank { "Fuel station not recorded" }
+            val grade = activeFill.grade.takeIf { it.isNotBlank() && !it.equals(FuelLogCodec.GRADE_UNKNOWN, true) }
+                ?: pairedBunk?.fuelGrade?.takeIf { it.isNotBlank() } ?: FuelLogCodec.GRADE_UNKNOWN
             return FuelTagInfo(
-                stationName = station,
-                brand = brand,
-                grade = grade,
-                additiveName = additive,
-                additiveDosageMl = dosage,
-                pricePerL = activeFill.pricePerL,
-                isManualOverride = false
+                stationName = station, brand = detectBrand(station), grade = grade,
+                additiveName = activeFill.additive ?: pairedBunk?.additiveName,
+                additiveDosageMl = activeFill.additiveDosageMl ?: pairedBunk?.additiveDosageMl,
+                pricePerL = activeFill.pricePerL, isLastLoggedFill = true
             )
         }
-
-        // 3. Fallback default to Nayara Energy X95
-        return FuelTagInfo(
-            stationName = "Nayara Energy",
-            brand = FuelBrand.NAYARA,
-            grade = "X95",
-            additiveName = "Dorf Ketal mileX",
-            additiveDosageMl = 5.0,
-            pricePerL = 108.5,
-            isManualOverride = false
-        )
+        // No reliable record: never invent a station, grade, additive or price.
+        return FuelTagInfo("Fuel not recorded", FuelBrand.GENERIC, FuelLogCodec.GRADE_UNKNOWN)
     }
 
     /** List of popular fuel presets for quick 1-tap tagging */
