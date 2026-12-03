@@ -419,16 +419,16 @@ private fun TripRow(trip: WeeklyTripOverview.TripCard, price: Double, onOpenTrip
                         fontWeight = FontWeight.Medium
                     )
                 }
-                if (trip.startOdometerKm != null || trip.endOdometerKm != null) {
+                run {
                     Spacer(Modifier.height(3.dp))
                     val startOdo = trip.startOdometerKm?.let { "%,.1f".format(it) } ?: "--"
                     val endOdo = trip.endOdometerKm?.let { "%,.1f".format(it) } ?: "--"
                     val delta = if (trip.startOdometerKm != null && trip.endOdometerKm != null) {
                         trip.endOdometerKm - trip.startOdometerKm
                     } else null
-                    val deltaStr = delta?.let { " (Δ +%.1f km)".format(it) } ?: ""
+                    val deltaStr = delta?.let { String.format(Locale.US, " (Δ %+.1f km)", it) } ?: " (Δ --)"
                     Text(
-                        "🛣️ ODO: %s → %s km%s".format(startOdo, endOdo, deltaStr),
+                        "ODO: Start $startOdo km → End $endOdo km$deltaStr",
                         color = TtLink,
                         fontSize = 11.sp,
                         fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,

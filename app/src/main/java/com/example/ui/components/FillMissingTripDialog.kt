@@ -1,10 +1,17 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,7 +47,11 @@ data class ManualTripRequest(
     val estimatedFuelLiters: Double? = null,
     val carpoolRiders: String = "",
     val carpoolFare: Double = 0.0,
-    val notes: String = ""
+    val notes: String = "",
+    val serviceBay: Boolean = false,
+    val pollenFilter: Boolean = false,
+    val invoiceCost: Double? = null,
+    val billUri: String? = null
 ) {
     val distanceKm: Double get() = maxOf(0.1, endOdometerKm - startOdometerKm)
 }
@@ -57,6 +68,19 @@ fun FillMissingTripDialog(
     onDismiss: () -> Unit,
     onSave: (ManualTripRequest) -> Unit
 ) {
+    val context = LocalContext.current
+    var serviceBay by remember { mutableStateOf(false) }
+    var pollenFilter by remember { mutableStateOf(false) }
+    var invoiceCost by remember { mutableStateOf("") }
+    var billUri by remember { mutableStateOf<Uri?>(null) }
+    val billPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val persisted = runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }.isSuccess
+            if (persisted) billUri = uri else Toast.makeText(context, "Could not retain access to this PDF", Toast.LENGTH_LONG).show()
+        }
+    }
     val defaultStartOdo = initialStartOdoKm ?: 0.0
     val defaultEndOdo = initialEndOdoKm ?: (defaultStartOdo + 5.0)
     val defaultStartMs = initialStartMs ?: (System.currentTimeMillis() - 3600_000L)
@@ -92,7 +116,9 @@ fun FillMissingTripDialog(
     val autoEstimatedFuelL = (distanceKm / 10.5) // ~10.5 km/L default EA211 city economy
     val finalFuelL = customFuelText.toDoubleOrNull() ?: autoEstimatedFuelL
 
-    val isValid = distanceKm > 0.05 && durationSecVal >= 60L && startOdoVal >= 0.0 && endOdoVal > startOdoVal
+    val costValid = !serviceBay || invoiceCost.isBlank() ||
+        (invoiceCost.toDoubleOrNull()?.let { it.isFinite() && it >= 0.0 } == true)
+    val isValid = costValid && distanceKm > 0.05 && durationSecVal >= 60L && startOdoVal >= 0.0 && endOdoVal > startOdoVal
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -116,6 +142,27 @@ fun FillMissingTripDialog(
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp
                 )
+
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !serviceBay, onClick = { serviceBay = false }, label = { Text("🚗 Missed Drive", maxLines = 1) })
+                    FilterChip(selected = serviceBay, onClick = { serviceBay = true }, label = { Text("🛠️ Service / Bay Run", maxLines = 1) })
+                }
+                if (serviceBay) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = pollenFilter, onCheckedChange = { pollenFilter = it })
+                        Text("Pollen / cabin filter service")
+                    }
+                    OutlinedTextField(
+                        value = invoiceCost, onValueChange = { invoiceCost = it },
+                        label = { Text("Invoice cost (₹)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        isError = !costValid, singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(onClick = { billPicker.launch(arrayOf("application/pdf")) }) {
+                        Text(if (billUri == null) "Choose PDF bill" else "PDF bill selected · change")
+                    }
+                    if (billUri != null) TextButton(onClick = { billUri = null }) { Text("Remove PDF") }
+                }
 
                 // Trip Title
                 OutlinedTextField(
@@ -196,12 +243,12 @@ fun FillMissingTripDialog(
                 )
 
                 // Drive Mode & AC State Selectors
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Drive Mode Switch
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("Transmission Mode", color = TextSecondaryDark, fontSize = 10.sp)
@@ -227,7 +274,7 @@ fun FillMissingTripDialog(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("Air Conditioning", color = TextSecondaryDark, fontSize = 10.sp)
@@ -335,7 +382,11 @@ fun FillMissingTripDialog(
                                 estimatedFuelLiters = finalFuelL,
                                 carpoolRiders = carpoolRidersText.trim(),
                                 carpoolFare = carpoolFareText.toDoubleOrNull() ?: 0.0,
-                                notes = notesText.trim()
+                                notes = notesText.trim(),
+                                serviceBay = serviceBay,
+                                pollenFilter = serviceBay && pollenFilter,
+                                invoiceCost = if (serviceBay) invoiceCost.toDoubleOrNull() else null,
+                                billUri = if (serviceBay) billUri?.toString() else null
                             )
                         )
                     }

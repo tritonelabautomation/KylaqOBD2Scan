@@ -1962,8 +1962,7 @@ class RecordingManager(
      *
      * The merged trip replays wide rows from the combined transactions so its
      * fuel, trends and altitude are computed from the same pure fold as live.
-     * Old trips are deleted after the merged one is persisted — local files +
-     * Room rows. Returns the new SavedRecording or null when nothing to merge.
+     * Original trips and raw files remain available as children of the merged trip. Returns the new SavedRecording or null when nothing to merge.
      */
     suspend fun mergeSessions(sessionIds: List<String>, newName: String? = null): SavedRecording? =
         withContext(Dispatchers.IO) {
@@ -1989,7 +1988,7 @@ class RecordingManager(
                 } else {
                     emptyList()
                 }
-                if (loaded.isEmpty()) continue
+                if (loaded.isEmpty() || tripRepository.getTripById(id)?.mergedIntoId != null || tripRepository.getTripById(id) == null) return@withContext null
                 val wall = loaded.map { tx ->
                     val w = SessionRecoveryPolicy.wallEpochMs(tx.timestampUtc, tx.timestampMonotonic)
                     if (w == tx.timestampMonotonic) tx else tx.copy(timestampMonotonic = w)
@@ -2056,14 +2055,13 @@ class RecordingManager(
                 recovered = false
             ) ?: return@withContext null
 
-            for (oldId in distinctIds) {
-                runCatching {
-                    File(recordingsDir, "session_$oldId").deleteRecursively()
-                    tripRepository.deleteTrip(oldId)
-                }
-            }
-            for (oldId in distinctIds) {
-                runCatching { journal.discard(oldId) }
+            try {
+                tripRepository.linkMergedChildren(newId, distinctIds)
+            } catch (e: Exception) {
+                // Do not hide any leg if linking fails. Remove the incomplete parent.
+                File(recordingsDir, "session_$newId").deleteRecursively()
+                tripRepository.deleteTrip(newId)
+                throw e
             }
 
             loadSavedRecordings()

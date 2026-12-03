@@ -10,6 +10,8 @@ import com.example.data.db.entities.*
 import com.example.model.TransactionRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import androidx.room.withTransaction
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,7 +32,14 @@ class TripRepository(context: Context) {
 
     private val ruleBasedEngine: AiAnalysisEngine = RuleBasedAnalysisEngine()
 
-    val allTripsFlow: Flow<List<TripEntity>> = tripDao.getAllTripsFlow()
+    val allTripsIncludingChildrenFlow: Flow<List<TripEntity>> = tripDao.getAllTripsFlow()
+    val allTripsFlow: Flow<List<TripEntity>> = allTripsIncludingChildrenFlow.map { trips -> trips.filter { it.mergedIntoId == null } }
+    fun childrenFlow(parentId: String): Flow<List<TripEntity>> = tripDao.getChildrenFlow(parentId)
+
+    suspend fun linkMergedChildren(parentId: String, childIds: List<String>) = db.withTransaction {
+        check(tripDao.getTripById(parentId) != null) { "Merged trip was not saved" }
+        check(tripDao.linkChildren(childIds, parentId) == childIds.size) { "Some selected trips are unavailable or already merged" }
+    }
     val allVehiclesFlow: Flow<List<VehicleEntity>> = newEntitiesDao.getAllVehicles()
     val protocolTestResultsFlow: Flow<List<ProtocolTestResultEntity>> = newEntitiesDao.getProtocolTestResults()
     val dtcRecordsFlow: Flow<List<DtcRecordEntity>> = newEntitiesDao.getDtcRecords()
@@ -73,6 +82,10 @@ class TripRepository(context: Context) {
 
     suspend fun getTripById(tripId: String): TripEntity? = withContext(Dispatchers.IO) {
         tripDao.getTripById(tripId)
+    }
+
+    suspend fun hiddenTripIds(): Set<String> = withContext(Dispatchers.IO) {
+        tripDao.getAllTripsIncludingChildren().filter { it.mergedIntoId != null }.map { it.id }.toSet()
     }
 
     suspend fun getAllTrips(): List<TripEntity> = withContext(Dispatchers.IO) {
@@ -121,7 +134,10 @@ class TripRepository(context: Context) {
     }
 
     suspend fun insertTrip(trip: TripEntity) = withContext(Dispatchers.IO) {
-        tripDao.insertTrip(trip)
+        db.withTransaction {
+            val existing = tripDao.getTripById(trip.id)
+            tripDao.insertTrip(trip.copy(mergedIntoId = existing?.mergedIntoId ?: trip.mergedIntoId))
+        }
     }
 
     suspend fun updateTrip(trip: TripEntity) = withContext(Dispatchers.IO) {
@@ -262,7 +278,10 @@ class TripRepository(context: Context) {
     }
 
     suspend fun deleteTrip(tripId: String) = withContext(Dispatchers.IO) {
-        tripDao.deleteTripById(tripId)
+        db.withTransaction {
+            tripDao.releaseChildren(tripId)
+            tripDao.deleteTripById(tripId)
+        }
         sampleDao.deleteSamplesForTrip(tripId)
         rawLogDao.deleteRawLogsForTrip(tripId)
         eventDao.deleteEventsForTrip(tripId)

@@ -43,7 +43,9 @@ object MaintenanceCatalog {
         /** Workshop rating 1-5 (null = unrated). */
         val rating: Int? = null,
         /** Pre-service / workshop notes, sanitized on encode. */
-        val notes: String = ""
+        val notes: String = "",
+        /** Persisted document-provider URI; access is retained by the picker. */
+        val billUri: String? = null
     )
 
     enum class DueStatus { UNKNOWN, GOOD, DUE_SOON, OVERDUE }
@@ -196,13 +198,14 @@ class MaintenanceRepository(context: Context) {
         l.odometerKm?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "-",
         l.cost?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "-",
         l.rating?.toString() ?: "-",
-        l.notes.replace("|", "/").replace("\n", " ").trim().take(140)
+        l.notes.replace("|", "/").replace("\n", " ").trim().take(140),
+        l.billUri?.let { android.net.Uri.encode(it) } ?: "-"
     ).joinToString("|")
 
     private fun decode(line: String): MaintenanceCatalog.ServiceLog? {
         val p = line.split('|')
         // 6 fields = v1 logs (rating/notes added later); tolerate both.
-        if (p.size < 6 || p.size > 8 || p[0] != "s1") return null
+        if (p.size < 6 || p.size > 9 || p[0] != "s1") return null
         return try {
             MaintenanceCatalog.ServiceLog(
                 itemId = p[1],
@@ -211,7 +214,8 @@ class MaintenanceRepository(context: Context) {
                 odometerKm = p[4].toDoubleOrNull(),
                 cost = p[5].toDoubleOrNull(),
                 rating = p.getOrNull(6)?.toIntOrNull(),
-                notes = p.getOrNull(7) ?: ""
+                notes = p.getOrNull(7) ?: "",
+                billUri = p.getOrNull(8)?.takeIf { it != "-" }?.let { android.net.Uri.decode(it) }
             )
         } catch (e: NumberFormatException) {
             null

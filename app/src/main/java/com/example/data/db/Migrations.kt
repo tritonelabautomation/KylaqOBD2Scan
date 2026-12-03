@@ -292,3 +292,9 @@ val MIGRATION_13_14 = object : Migration(13, 14) {
         db.execSQL("ALTER TABLE `trips` ADD COLUMN `fuelDeltaPercent` REAL DEFAULT NULL")
     }
 }
+
+val MIGRATION_14_15 = object : Migration(14, 15) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `mergedIntoId` TEXT")
+    }
+}

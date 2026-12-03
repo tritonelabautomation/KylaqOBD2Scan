@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -39,6 +43,7 @@ fun MaintenanceScreen(
     viewModel: MainViewModel,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val repo = viewModel.maintenanceRepository
     var refresh by remember { mutableStateOf(0) }
     val states = remember(refresh) { repo.dueStates() }
@@ -263,6 +268,16 @@ fun MaintenanceScreen(
                                 },
                                 color = TextSecondaryDark, fontSize = 10.sp
                             )
+                            l.billUri?.let { uri ->
+                                TextButton(onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(Uri.parse(uri), "application/pdf")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        })
+                                    }.onFailure { Toast.makeText(context, "Cannot open PDF bill", Toast.LENGTH_SHORT).show() }
+                                }) { Text("Open PDF bill") }
+                            }
                         }
                     }
                 }

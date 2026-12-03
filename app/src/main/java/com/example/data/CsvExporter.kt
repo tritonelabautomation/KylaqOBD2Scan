@@ -215,6 +215,31 @@ object CsvExporter {
         return out
     }
 
+    /** Read only the first and last odometer transactions without loading the full log. */
+    fun readOdometerEndpoints(file: File): List<com.example.analysis.TripFuelSummary.SamplePoint> {
+        var first: com.example.analysis.TripFuelSummary.SamplePoint? = null
+        var last: com.example.analysis.TripFuelSummary.SamplePoint? = null
+        if (!file.exists()) return emptyList()
+        file.useLines { lines ->
+            lines.drop(1).forEach { line ->
+                val p = splitCsvLine(line)
+                if (p.size >= 14 && p[3].equals("RX", ignoreCase = true) && p[13].equals("OK", ignoreCase = true) && p[8].trim().uppercase(Locale.US) in setOf("A6", "01A6")) {
+                    val value = p[11].toDoubleOrNull()
+                    if (value != null && value.isFinite() && value >= 0.0) {
+                        val stamp = p[1]
+                        val mono = p[2].toLongOrNull() ?: (RecordTime.parseMillis(stamp) ?: 0L)
+                        val point = com.example.analysis.TripFuelSummary.SamplePoint(
+                            "01A6", SessionRecoveryPolicy.wallEpochMs(stamp, mono), value
+                        )
+                        if (first == null || point.timestampMs < first!!.timestampMs) first = point
+                        if (last == null || point.timestampMs > last!!.timestampMs) last = point
+                    }
+                }
+            }
+        }
+        return listOfNotNull(first, last).distinct()
+    }
+
     /**
      * Reads a samples CSV - finalized export or live journal - back into [SynchronizedSample]s.
      *

@@ -479,7 +479,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * car pool earnings, net effective prices and ₹/km (owner request 2026-09-30).
      */
     suspend fun loadDayWiseAggregation(): com.example.analysis.DailyTripCostAggregator.AggregationResult = withContext(Dispatchers.Default) {
-        val saved = savedRecordings.value
+        val hiddenIds = recordingManager.tripRepository.hiddenTripIds()
+        val saved = savedRecordings.value.filter { it.metadata.sessionId !in hiddenIds }
         val carpools = carpoolRepository.entries()
         val fuelLogs = fuelLogRepository.entries()
         val latestPrice = fuelLogs.maxByOrNull { it.idMs }?.pricePerL ?: com.example.analysis.DailyTripCostAggregator.DEFAULT_FUEL_PRICE_INR
@@ -496,7 +497,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 emptyList()
             }
             val sPoints = if (sRows.isNotEmpty()) {
-                sRows.map { com.example.analysis.TripFuelSummary.SamplePoint(it.pid, it.timestamp, it.numericValue) }
+                val points = sRows.map { com.example.analysis.TripFuelSummary.SamplePoint(it.pid, it.timestamp, it.numericValue) }
+                if (points.any { it.pid.equals("A6", true) || it.pid.equals("01A6", true) }) points
+                else points + com.example.data.CsvExporter.readOdometerEndpoints(rec.transactionCsvFile)
             } else {
                 samplePointsFromRecordingDisk(rec)
             }
@@ -566,7 +569,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     s.engineTorquePct?.let { points.add(com.example.analysis.TripFuelSummary.SamplePoint("0162", t, it)) }
                 }
             }
-            if (points.isNotEmpty()) return points
+            if (points.isNotEmpty()) {
+                val tx = if (txCsv.exists() && txCsv.length() > 0) txCsv else journalTx
+                points.addAll(com.example.data.CsvExporter.readOdometerEndpoints(tx))
+                return points
+            }
         }
 
         val tFile = if (txCsv.exists() && txCsv.length() > 0) txCsv else if (journalTx.exists() && journalTx.length() > 0) journalTx else null
@@ -575,6 +582,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         return emptyList()
+    }
+
+    suspend fun loadOdometerPoints(rec: SavedRecording): List<com.example.analysis.TripFuelSummary.SamplePoint> {
+        val rows = recordingManager.tripRepository.samplesForTripPids(rec.metadata.sessionId, listOf("A6", "01A6"))
+        if (rows.isNotEmpty()) return rows.map { com.example.analysis.TripFuelSummary.SamplePoint(it.pid, it.timestamp, it.numericValue) }
+        return com.example.data.CsvExporter.readOdometerEndpoints(rec.transactionCsvFile)
     }
 
     fun samplePointsFromRecordingDisk(rec: SavedRecording): List<com.example.analysis.TripFuelSummary.SamplePoint> {
@@ -2327,7 +2340,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * @param limit Maximum trips to include (0 = all saved trips).
      */
     suspend fun computeTripTrends(limit: Int = 0): List<com.example.analysis.TripTrendPoint> = withContext(Dispatchers.IO) {
-        val allSaved = savedRecordings.value
+        val hiddenIds = recordingManager.tripRepository.hiddenTripIds()
+        val allSaved = savedRecordings.value.filter { it.metadata.sessionId !in hiddenIds }
         val targetRecordings = if (limit > 0) allSaved.take(limit) else allSaved
         if (targetRecordings.isEmpty()) return@withContext emptyList()
 
@@ -2779,7 +2793,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val saved = recordingManager.mergeSessions(sessionIds)
                 _mergeNotice.value = if (saved != null) {
-                    "Merged ${sessionIds.size} trips into '${saved.metadata.sessionName}' — ${saved.transactionCount} transactions, ${saved.metadata.sessionName}. Old fragments deleted."
+                    "Merged ${sessionIds.size} trips into '${saved.metadata.sessionName}' — ${saved.transactionCount} transactions, ${saved.metadata.sessionName}. Original legs retained."
                 } else {
                     "Merge failed — no transactions found in selected trips."
                 }
@@ -2810,6 +2824,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (saved != null) {
                     maintenanceRepository.setCurrentOdometerKm(request.endOdometerKm)
+                    if (request.serviceBay) {
+                        maintenanceRepository.log(com.example.data.MaintenanceCatalog.ServiceLog(
+                            itemId = if (request.pollenFilter) "cabin_filter" else "Service / Bay Run",
+                            dateUtc = com.example.data.RecordTime.stamp(request.startTimestampMs),
+                            dateMs = request.startTimestampMs,
+                            odometerKm = request.endOdometerKm,
+                            cost = request.invoiceCost,
+                            notes = request.notes,
+                            billUri = request.billUri
+                        ))
+                    }
                     triggerImmediateBackup()
                     _mergeNotice.value = "Created trip '${request.title}' (+${String.format(java.util.Locale.US, "%.1f", request.distanceKm)} km). Gap successfully filled."
                 } else {

@@ -10,7 +10,19 @@ interface TripDao {
     fun getAllTripsFlow(): Flow<List<TripEntity>>
 
     @Query("SELECT * FROM trips ORDER BY startTimestamp DESC")
+    suspend fun getAllTripsIncludingChildren(): List<TripEntity>
+
+    @Query("SELECT * FROM trips WHERE mergedIntoId IS NULL ORDER BY startTimestamp DESC")
     suspend fun getAllTrips(): List<TripEntity>
+
+    @Query("SELECT * FROM trips WHERE mergedIntoId = :parentId ORDER BY startTimestamp ASC")
+    fun getChildrenFlow(parentId: String): Flow<List<TripEntity>>
+
+    @Query("UPDATE trips SET mergedIntoId = :parentId WHERE id IN (:ids) AND mergedIntoId IS NULL")
+    suspend fun linkChildren(ids: List<String>, parentId: String): Int
+
+    @Query("UPDATE trips SET mergedIntoId = NULL WHERE mergedIntoId = :parentId")
+    suspend fun releaseChildren(parentId: String)
 
     @Query("SELECT * FROM trips WHERE id = :tripId LIMIT 1")
     suspend fun getTripById(tripId: String): TripEntity?

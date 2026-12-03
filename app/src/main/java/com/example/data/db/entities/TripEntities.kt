@@ -48,7 +48,9 @@ data class TripEntity(
     /** Fuel tank level at trip end (PID 012F %). Null if unmeasured. Added 2026-09-25 (MIGRATION_13_14). */
     val endFuelPercent: Double? = null,
     /** Delta % (end - start %): negative = fuel consumed, positive = refuel / brim during trip. Added 2026-09-25 (MIGRATION_13_14). */
-    val fuelDeltaPercent: Double? = null
+    val fuelDeltaPercent: Double? = null,
+    /** Parent consolidated trip; null for trips shown in history. */
+    val mergedIntoId: String? = null
 )
 
 /**

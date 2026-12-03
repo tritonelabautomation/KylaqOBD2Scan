@@ -55,7 +55,11 @@ fun RecordingsScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val savedRecordings by viewModel.savedRecordings.collectAsState()
+    val allSavedRecordings by viewModel.savedRecordings.collectAsState()
+    val tripRows by viewModel.recordingManager.tripRepository.allTripsIncludingChildrenFlow.collectAsState(initial = emptyList())
+    val hiddenIds = remember(tripRows) { tripRows.filter { it.mergedIntoId != null }.map { it.id }.toSet() }
+    val savedRecordings = remember(allSavedRecordings, hiddenIds) { allSavedRecordings.filter { it.metadata.sessionId !in hiddenIds } }
+    val childrenByParent = remember(tripRows) { tripRows.filter { it.mergedIntoId != null }.groupBy { it.mergedIntoId } }
     val isRecording by viewModel.isRecording.collectAsState()
     val isImporting by viewModel.isImporting.collectAsState()
     val importStatusMessage by viewModel.importStatusMessage.collectAsState()
@@ -119,7 +123,7 @@ fun RecordingsScreen(
     var showFillGapDialog by remember { mutableStateOf(false) }
     var gapToFill by remember { mutableStateOf<DailyTripCostAggregator.DayTripItem?>(null) }
 
-    LaunchedEffect(savedRecordings, carpoolTick) {
+    LaunchedEffect(savedRecordings, tripRows, carpoolTick) {
         val res = runCatching { viewModel.loadDayWiseAggregation() }.getOrNull()
         aggregationResult = res
         if (res != null) {
@@ -716,6 +720,9 @@ fun RecordingsScreen(
                                     RecordingItemCard(
                                         recording = rec,
                                         tripItem = tripItem,
+                                        children = childrenByParent[rec.metadata.sessionId].orEmpty(),
+                                        onOpenChild = onNavigateToTripDetail,
+                                        loadOdo = { viewModel.loadOdometerPoints(rec) },
                                         isSelected = isSelected,
                                         selectionMode = selectionMode,
                                         syncState = syncState,
@@ -787,6 +794,9 @@ fun RecordingsScreen(
                         RecordingItemCard(
                             recording = rec,
                             tripItem = null,
+                            children = childrenByParent[rec.metadata.sessionId].orEmpty(),
+                            onOpenChild = onNavigateToTripDetail,
+                            loadOdo = { viewModel.loadOdometerPoints(rec) },
                             isSelected = isSelected,
                             selectionMode = selectionMode,
                             syncState = syncState,
@@ -983,7 +993,7 @@ fun RecordingsScreen(
         AlertDialog(
             onDismissRequest = { deletingRecording = null },
             title = { Text("Delete Trip ${rec.metadata.sessionName}?") },
-            text = { Text("This will permanently remove the trip, Room telemetry samples, and exported logs from local storage.") },
+            text = { Text("This permanently removes this trip and its local files. Retained child legs return to the main list.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1065,6 +1075,9 @@ fun RecordingsScreen(
 fun RecordingItemCard(
     recording: SavedRecording,
     tripItem: com.example.analysis.DailyTripCostAggregator.DayTripItem? = null,
+    children: List<com.example.data.db.entities.TripEntity> = emptyList(),
+    onOpenChild: (String) -> Unit = {},
+    loadOdo: (suspend () -> List<com.example.analysis.TripFuelSummary.SamplePoint>)? = null,
     isSelected: Boolean = false,
     selectionMode: Boolean = false,
     syncState: com.example.data.BackupSyncStatus.State = com.example.data.BackupSyncStatus.State.NEVER,
@@ -1079,6 +1092,19 @@ fun RecordingItemCard(
     onEditFuelTag: (() -> Unit)? = null
 ) {
     val meta = recording.metadata
+    var expanded by remember(meta.sessionId) { mutableStateOf(false) }
+    var fallbackOdo by remember(meta.sessionId) { mutableStateOf<Pair<Double?, Double?>>(null to null) }
+    LaunchedEffect(meta.sessionId, tripItem?.startOdometerKm, tripItem?.endOdometerKm) {
+        if (tripItem?.startOdometerKm == null || tripItem.endOdometerKm == null) {
+            fallbackOdo = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val points = loadOdo?.invoke().orEmpty()
+                if (points.isEmpty()) null to null else {
+                    val summary = com.example.analysis.TripFuelSummary.summarize(points)
+                    summary.startOdometerKm to summary.endOdometerKm
+                }
+            }
+        }
+    }
 
     Card(
         modifier = Modifier
@@ -1285,13 +1311,13 @@ fun RecordingItemCard(
             }
 
             // Odometer Start & End display (PID 01A6)
-            if (tripItem?.startOdometerKm != null || tripItem?.endOdometerKm != null) {
-                val startOdo = tripItem.startOdometerKm
-                val endOdo = tripItem.endOdometerKm
+            run {
+                val startOdo = tripItem?.startOdometerKm ?: fallbackOdo.first
+                val endOdo = tripItem?.endOdometerKm ?: fallbackOdo.second
                 val startOdoStr = startOdo?.let { String.format(java.util.Locale.US, "%,.1f km", it) } ?: "--"
                 val endOdoStr = endOdo?.let { String.format(java.util.Locale.US, "%,.1f km", it) } ?: "--"
                 val delta = if (startOdo != null && endOdo != null) endOdo - startOdo else null
-                val deltaStr = delta?.let { String.format(java.util.Locale.US, " (Δ +%.1f km)", it) } ?: ""
+                val deltaStr = delta?.let { String.format(java.util.Locale.US, " (Δ %+.1f km)", it) } ?: " (Δ --)"
                 Spacer(modifier = Modifier.height(4.dp))
                 Surface(
                     color = CyberCyan.copy(alpha = 0.08f),
@@ -1310,6 +1336,19 @@ fun RecordingItemCard(
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
+                    }
+                }
+            }
+
+            if (children.isNotEmpty()) {
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "Hide raw legs" else "Show raw legs (${children.size})")
+                }
+                if (expanded) {
+                    children.forEach { child ->
+                        TextButton(onClick = { onOpenChild(child.id) }) {
+                            Text("${child.title} · ${com.example.data.RecordTime.dateTime(child.startTimeUtc)}")
+                        }
                     }
                 }
             }
