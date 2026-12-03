@@ -197,6 +197,7 @@ jobs:
           CRASH_REPORT_TOKEN: ${{ secrets.CRASH_REPORT_TOKEN }}
         run: |
           set -o pipefail
+          set +e
           gradle assembleDebug --stacktrace 2>&1 | tee /tmp/build.log
           STATUS=$?
           if [ $STATUS -ne 0 ] && grep -q "ApplicationManager.getApplication() is null" /tmp/build.log; then
@@ -205,6 +206,20 @@ jobs:
             STATUS=$?
           fi
           exit $STATUS
+
+      # Preserve concise diagnostics in check annotations when the log storage host is
+      # unreachable. Do not include the full environment or unfiltered build output.
+      - name: Annotate APK build failure
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f /tmp/build.log ]; then
+            grep -E '^e: |^\* What went wrong:|^> |^Execution failed|^Caused by:|^FAILURE:' /tmp/build.log | tail -20 | while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              line=${line//$'\r'/'%0D'}
+              printf '::error::%s\n' "$line"
+            done || true
+          fi
 
       # Extract actual evaluated version metadata from the built APK using aapt.
       # This is the only reliable way to get the evaluated versionName and versionCode
