@@ -152,6 +152,16 @@ fun RecordingsScreen(
         }
     }
 
+    val journeyGroups = remember(savedRecordings, audit) {
+        val chronological = savedRecordings.sortedBy {
+            com.example.data.RecordTime.parseMillis(it.metadata.startTimeUtc) ?: it.jsonFile.lastModified()
+        }.map { it.metadata.sessionId }
+        com.example.analysis.TripHistoryAudit.journeys(chronological, audit)
+    }
+    val groupByMember = remember(journeyGroups) {
+        journeyGroups.values.flatMap { group -> group.map { it to group } }.toMap()
+    }
+
     LaunchedEffect(savedRecordings, tripRows, carpoolTick, fuelTick, fuelTagTick) {
         val res = runCatching { viewModel.loadDayWiseAggregation() }.getOrNull()
         aggregationResult = res
@@ -571,6 +581,17 @@ fun RecordingsScreen(
                     agg?.dayGroups?.filter { it.dateKey.startsWith(activeMonth?.monthKey ?: "") } ?: emptyList()
                 }
 
+                // A journey can cross midnight or a month boundary. Choose the earliest leg
+                // present in the active filter as its representative; every other leg stays
+                // accessible inside that card and no files or Room rows are combined.
+                val idsInView = if (dayGroupsToShow.isEmpty()) savedRecordings.map { it.metadata.sessionId }.toSet()
+                    else dayGroupsToShow.flatMap { day -> day.trips.map { it.tripId } }.toSet()
+                val representative = journeyGroups.values.flatMap { group ->
+                    val shown = group.filter { it in idsInView }
+                    val anchor = shown.firstOrNull()
+                    shown.map { it to anchor }
+                }.toMap()
+
                 val monthFuelLogs = activeMonth?.fuelLogs ?: emptyList()
                 val monthCarpools = activeMonth?.carpoolLogs ?: emptyList()
 
@@ -682,7 +703,7 @@ fun RecordingsScreen(
 
                         items(dayGroup.trips, key = { it.tripId }) { tripItem ->
                             val rec = savedRecordingsMap[tripItem.tripId]
-                            if (rec != null) {
+                            if (rec != null && (selectionMode || representative[rec.metadata.sessionId] == rec.metadata.sessionId)) {
                                 val isSelected = rec.metadata.sessionId in selectedIds
                                 val dirMtime = rec.transactionCsvFile.parentFile?.lastModified()
                                 val syncState = com.example.data.BackupSyncStatus.forTrip(
@@ -697,6 +718,8 @@ fun RecordingsScreen(
                                         tripItem = tripItem,
                                         resolvedFuelTag = fuelTagsById[rec.metadata.sessionId],
                                         auditFinding = audit[rec.metadata.sessionId],
+                                        journeyLegs = if (selectionMode) emptyList() else groupByMember[rec.metadata.sessionId].orEmpty().filter { it != rec.metadata.sessionId }.mapNotNull { savedRecordingsMap[it] },
+                                        journeyFindings = audit,
                                         onFillGap = { gap -> auditGap = gap; showFillGapDialog = true },
                                         onArchiveCandidate = { parent -> archiveCandidate = rec.metadata.sessionId to parent },
                                         children = childrenByParent[rec.metadata.sessionId].orEmpty(),
@@ -761,7 +784,7 @@ fun RecordingsScreen(
                         }
                     }
 
-                    items(savedRecordings, key = { it.metadata.sessionId }) { rec ->
+                    items(savedRecordings.filter { selectionMode || representative[it.metadata.sessionId] == it.metadata.sessionId }, key = { it.metadata.sessionId }) { rec ->
                         val isSelected = rec.metadata.sessionId in selectedIds
                         val dirMtime = rec.transactionCsvFile.parentFile?.lastModified()
                         val syncState = com.example.data.BackupSyncStatus.forTrip(
@@ -775,6 +798,8 @@ fun RecordingsScreen(
                             tripItem = null,
                             resolvedFuelTag = fuelTagsById[rec.metadata.sessionId],
                             auditFinding = audit[rec.metadata.sessionId],
+                            journeyLegs = if (selectionMode) emptyList() else groupByMember[rec.metadata.sessionId].orEmpty().filter { it != rec.metadata.sessionId }.mapNotNull { savedRecordingsMap[it] },
+                            journeyFindings = audit,
                             onFillGap = { gap -> auditGap = gap; showFillGapDialog = true },
                             onArchiveCandidate = { parent -> archiveCandidate = rec.metadata.sessionId to parent },
                             children = childrenByParent[rec.metadata.sessionId].orEmpty(),
@@ -1086,6 +1111,8 @@ fun RecordingItemCard(
     tripItem: com.example.analysis.DailyTripCostAggregator.DayTripItem? = null,
     resolvedFuelTag: FuelBrandTagger.FuelTagInfo? = null,
     auditFinding: com.example.analysis.TripHistoryAudit.Finding? = null,
+    journeyLegs: List<SavedRecording> = emptyList(),
+    journeyFindings: Map<String, com.example.analysis.TripHistoryAudit.Finding> = emptyMap(),
     onFillGap: (com.example.analysis.TripHistoryAudit.Gap) -> Unit = {},
     onArchiveCandidate: (String) -> Unit = {},
     children: List<com.example.data.db.entities.TripEntity> = emptyList(),
@@ -1106,6 +1133,7 @@ fun RecordingItemCard(
 ) {
     val meta = recording.metadata
     var expanded by remember(meta.sessionId) { mutableStateOf(false) }
+    var journeyExpanded by remember(meta.sessionId) { mutableStateOf(false) }
     var fallbackOdo by remember(meta.sessionId) { mutableStateOf<Pair<Double?, Double?>>(null to null) }
     LaunchedEffect(meta.sessionId, tripItem?.startOdometerKm, tripItem?.endOdometerKm) {
         if (tripItem?.startOdometerKm == null || tripItem.endOdometerKm == null) {
@@ -1134,6 +1162,10 @@ fun RecordingItemCard(
         border = if (isSelected) androidx.compose.foundation.BorderStroke(2.dp, CyberCyan) else null
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
+            if (journeyLegs.isNotEmpty()) {
+                Text("Journey · ${journeyLegs.size + 1} legs · stops up to 120 min", color = CyberCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text("Values and actions below are for the displayed leg only. Original recordings remain separate.", color = TextSecondaryDark, fontSize = 11.sp)
+            }
             // Row 1: Checkbox, Name, Commute Tag, Fuel Brand Badge, Sync icon, Action icons
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1366,6 +1398,25 @@ fun RecordingItemCard(
             auditFinding?.possibleMergedParent?.let { parent ->
                 Text("Possible duplicate of merged run $parent (time and odometer overlap; verify raw data).", color = ElectricAmber, fontSize = 11.sp)
                 TextButton(onClick = { onArchiveCandidate(parent) }) { Text("Review archive") }
+            }
+
+            if (journeyLegs.isNotEmpty()) {
+                TextButton(onClick = { journeyExpanded = !journeyExpanded }) {
+                    Text(if (journeyExpanded) "Hide journey legs" else "Show other journey legs (${journeyLegs.size})")
+                }
+                if (journeyExpanded) {
+                    journeyLegs.forEach { leg ->
+                        Column {
+                            TextButton(onClick = { onOpenChild(leg.metadata.sessionId) }) {
+                                Text("${leg.metadata.sessionName} · ${com.example.data.RecordTime.dateTime(leg.metadata.startTimeUtc)}")
+                            }
+                            journeyFindings[leg.metadata.sessionId]?.gap?.let { gap ->
+                                Text("Possible missing drive: +${String.format(Locale.US, "%.1f", gap.toOdo - gap.fromOdo)} km", color = WarningRed, fontSize = 11.sp)
+                                TextButton(onClick = { onFillGap(gap) }) { Text("Review / fill missing trip") }
+                            }
+                        }
+                    }
+                }
             }
 
             if (children.isNotEmpty()) {

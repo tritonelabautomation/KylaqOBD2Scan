@@ -12,6 +12,23 @@ object TripHistoryAudit {
     data class Gap(val fromOdo: Double, val toOdo: Double, val afterMs: Long, val beforeMs: Long)
     data class Finding(val gap: Gap? = null, val continuationOf: String? = null, val possibleMergedParent: String? = null)
 
+    /** View-only groups: keeps every leg intact and never folds overlapping duplicate candidates.
+     * [ids] should be in chronological order. Missing/ambiguous predecessors remain independent. */
+    fun journeys(ids: List<String>, findings: Map<String, Finding>): Map<String, List<String>> {
+        val known = ids.toSet()
+        val rootById = mutableMapOf<String, String>()
+        val groups = linkedMapOf<String, MutableList<String>>()
+        for (id in ids.distinct()) {
+            val finding = findings[id]
+            val previous = finding?.continuationOf
+            val root = if (finding?.possibleMergedParent == null && previous != null && previous in known)
+                rootById[previous] ?: id else id
+            rootById[id] = root
+            groups.getOrPut(root) { mutableListOf() }.add(id)
+        }
+        return groups
+    }
+
     fun audit(trips: List<Trip>): Map<String, Finding> {
         val sorted = trips.sortedWith(compareBy<Trip> { it.startMs }.thenBy { it.id })
         val parents = sorted.filter { it.title.startsWith("Merged Run", ignoreCase = true) }

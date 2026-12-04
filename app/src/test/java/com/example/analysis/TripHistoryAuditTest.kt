@@ -36,4 +36,23 @@ class TripHistoryAuditTest {
         assertNull(audit["b"]?.continuationOf)
         assertNull(audit["b"]?.possibleMergedParent)
     }
+    @Test fun `sequential legs group through inclusive 120 minute window and keep later run separate`() {
+        val a = trip("a", 0, 60_000, 100.0, 110.0)
+        val b = trip("b", 60_000 + 120 * 60_000L, 122 * 60_000L, 110.0, 120.0)
+        val c = trip("c", 122 * 60_000L + 1000, 123 * 60_000L, 120.0, 130.0)
+        val d = trip("d", 123 * 60_000L + 120 * 60_000L + 1, 250 * 60_000L, 130.0, 140.0)
+        val audit = TripHistoryAudit.audit(listOf(a, b, c, d))
+        val groups = TripHistoryAudit.journeys(listOf("a", "b", "c", "d"), audit)
+        assertEquals(listOf("a", "b", "c"), groups["a"])
+        assertEquals(listOf("d"), groups["d"])
+    }
+
+    @Test fun `possible duplicate remains independently visible for review`() {
+        val groups = TripHistoryAudit.journeys(listOf("m", "leg"), mapOf(
+            "leg" to TripHistoryAudit.Finding(continuationOf = "m", possibleMergedParent = "m")
+        ))
+        assertEquals(listOf("m"), groups["m"])
+        assertEquals(listOf("leg"), groups["leg"])
+    }
+
 }
