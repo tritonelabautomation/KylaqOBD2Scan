@@ -587,6 +587,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    /** Lightweight full-history audit: stream only odometer endpoints, never load raw runs. */
+    suspend fun auditTripHistory(): Map<String, com.example.analysis.TripHistoryAudit.Finding> = withContext(Dispatchers.IO) {
+        val hidden = recordingManager.tripRepository.hiddenTripIds()
+        val rows = savedRecordings.value.filter { it.metadata.sessionId !in hidden }.map { rec ->
+            val endpoints = com.example.data.CsvExporter.readOdometerEndpoints(rec.transactionCsvFile)
+            val start = com.example.data.RecordTime.parseMillis(rec.metadata.startTimeUtc) ?: rec.jsonFile.lastModified()
+            val end = com.example.data.RecordTime.parseMillis(rec.metadata.endTimeUtc)
+                ?: endpoints.lastOrNull()?.timestampMs?.takeIf { it >= start }
+            com.example.analysis.TripHistoryAudit.Trip(rec.metadata.sessionId, rec.metadata.sessionName, start, end,
+                endpoints.firstOrNull()?.value, endpoints.lastOrNull()?.value)
+        }
+        com.example.analysis.TripHistoryAudit.audit(rows)
+    }
+
+    suspend fun archiveMergedLeg(parentId: String, childId: String) {
+        recordingManager.tripRepository.archivePossibleMergedLeg(parentId, childId)
+    }
+
     /**
      * Extracts telemetry sample points directly from disk CSV/journal for a session.
      * Used when Room database contains 0 rows for a trip so distance/fuel/duration are never 0.0.
@@ -2392,59 +2410,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val targetRecordings = if (limit > 0) allSaved.take(limit) else allSaved
         if (targetRecordings.isEmpty()) return@withContext emptyList()
 
-        val tripIds = targetRecordings.map { it.metadata.sessionId }
         val repo = recordingManager.tripRepository
-
-        val roomSamples = try {
-            repo.trendSamples(tripIds)
-        } catch (_: Exception) {
-            emptyList()
-        }
-
-        val samplesByTrip = roomSamples.groupBy { it.tripId }.toMutableMap()
-
-        val trendPids = setOf("010C", "0C", "010D", "0D", "0104", "04", "0162", "62", "015E", "5E", "019D", "9D")
+        val trendPids = com.example.analysis.TripTrendAnalyzer.TREND_PROJECTION_PIDS
+        // Never load every trip's Room rows at once: even a few long recordings can exceed
+        // Android's heap. Analyze one trip, retain only its small trend result.
+        val result = mutableListOf<com.example.analysis.TripTrendPoint>()
         for (rec in targetRecordings) {
-            val sId = rec.metadata.sessionId
-            if (samplesByTrip[sId].isNullOrEmpty()) {
-                val diskPoints = samplePointsFromDisk(sId)
-                if (diskPoints.isNotEmpty()) {
-                    val filtered = diskPoints.filter { pt ->
-                        val norm = com.example.analysis.TripFuelSummary.normalizePidKey(pt.pid)
-                        norm in trendPids || pt.pid in trendPids
-                    }
-                    if (filtered.isNotEmpty()) {
-                        val converted = filtered.map { pt ->
-                            com.example.data.db.entities.TelemetrySampleEntity(
-                                tripId = sId,
-                                timestamp = pt.timestampMs,
-                                timestampUtc = com.example.data.RecordTime.stamp(pt.timestampMs),
-                                ecuCanId = "7E8",
-                                pid = pt.pid,
-                                parameterName = "",
-                                rawHex = "",
-                                numericValue = pt.value,
-                                displayValue = "",
-                                unit = ""
-                            )
-                        }
-                        samplesByTrip[sId] = converted
-                    }
-                }
+            val id = rec.metadata.sessionId
+            val rows = repo.samplesForTripPids(id, trendPids)
+            val points = if (rows.isNotEmpty()) rows.map {
+                com.example.analysis.TripTrendAnalyzer.Sample(id,
+                    if (it.pid.length == 2) "01${it.pid.uppercase()}" else it.pid.uppercase(), it.timestamp, it.numericValue)
+            } else samplePointsFromDisk(id).map {
+                com.example.analysis.TripTrendAnalyzer.Sample(id,
+                    com.example.analysis.TripFuelSummary.normalizePidKey(it.pid), it.timestampMs, it.value)
             }
+            result.addAll(com.example.analysis.TripTrendAnalyzer.analyze(points))
         }
-
-        val allTrendSamples = samplesByTrip.values.flatten().map {
-            val pid = it.pid.uppercase()
-            com.example.analysis.TripTrendAnalyzer.Sample(
-                tripId = it.tripId,
-                pid = if (pid.length == 2) "01$pid" else pid,
-                ts = it.instantMs,
-                value = it.numericValue
-            )
-        }
-
-        com.example.analysis.TripTrendAnalyzer.analyze(allTrendSamples).sortedBy { it.startTs }
+        result.sortedBy { it.startTs }
     }
 
     /** Saved ride X-rays, newest first (behaviour + gears + elevation per ride). */

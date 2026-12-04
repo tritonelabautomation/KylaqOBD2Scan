@@ -109,8 +109,9 @@ fun RecordingsScreen(
     // stored Room telemetry samples, falling back to disk files when Room is empty.
     var trendWindowLimit by remember { mutableStateOf(0) } // 0 = All Trips
     var trends by remember { mutableStateOf<List<com.example.analysis.TripTrendPoint>>(emptyList()) }
-    LaunchedEffect(savedRecordings.size, trendWindowLimit) {
-        trends = runCatching { viewModel.computeTripTrends(trendWindowLimit) }.getOrDefault(emptyList())
+    var loadTrends by remember { mutableStateOf(false) }
+    LaunchedEffect(savedRecordings.size, trendWindowLimit, loadTrends) {
+        if (loadTrends) trends = runCatching { viewModel.computeTripTrends(trendWindowLimit) }.getOrDefault(emptyList())
     }
 
     // Monthly Price Card & Day-Wise Grouping Aggregator (owner request 2026-09-30)
@@ -133,6 +134,23 @@ fun RecordingsScreen(
     var fuelTagTargetTrip by remember { mutableStateOf<Pair<String, FuelBrandTagger.FuelTagInfo>?>(null) }
     var showFillGapDialog by remember { mutableStateOf(false) }
     var gapToFill by remember { mutableStateOf<DailyTripCostAggregator.DayTripItem?>(null) }
+    var auditGap by remember { mutableStateOf<com.example.analysis.TripHistoryAudit.Gap?>(null) }
+    var audit by remember { mutableStateOf<Map<String, com.example.analysis.TripHistoryAudit.Finding>>(emptyMap()) }
+    var auditStatus by remember { mutableStateOf("Checking all recorded trips…") }
+    var archiveCandidate by remember { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(savedRecordings, tripRows) {
+        auditStatus = "Checking all recorded trips…"
+        try {
+            val findings = viewModel.auditTripHistory()
+            audit = findings
+            auditStatus = "History checked: ${findings.values.count { it.gap != null }} possible odometer gaps, ${findings.values.count { it.possibleMergedParent != null }} possible merged duplicates. Missing endpoints cannot be checked."
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            audit = emptyMap()
+            auditStatus = "History check incomplete: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
 
     LaunchedEffect(savedRecordings, tripRows, carpoolTick, fuelTick, fuelTagTick) {
         val res = runCatching { viewModel.loadDayWiseAggregation() }.getOrNull()
@@ -193,6 +211,7 @@ fun RecordingsScreen(
                 IconButton(
                     onClick = {
                         gapToFill = null
+                        auditGap = null
                         showFillGapDialog = true
                     },
                     modifier = Modifier.testTag("btn_add_manual_trip")
@@ -449,6 +468,9 @@ fun RecordingsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(top = 10.dp, bottom = 96.dp)
         ) {
+            item(key = "history_audit_status") {
+                Text(auditStatus, color = TextSecondaryDark, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            }
             if (activeMonth != null) {
                 item(key = "monthly_price_card") {
                     MonthlyPriceCard(
@@ -670,68 +692,13 @@ fun RecordingsScreen(
                                     dirLastModifiedMs = dirMtime
                                 )
                                 Column {
-                                    if (tripItem.unloggedOdoGapKm != null && tripItem.unloggedOdoGapKm >= 0.5) {
-                                        Surface(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 4.dp, vertical = 3.dp),
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = WarningRed.copy(alpha = 0.12f),
-                                            border = androidx.compose.foundation.BorderStroke(1.dp, WarningRed.copy(alpha = 0.45f))
-                                        ) {
-                                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Warning,
-                                                        contentDescription = null,
-                                                        tint = WarningRed,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = "MISSED TRIP / UNLOGGED GAP: +${String.format(java.util.Locale.US, "%.1f", tripItem.unloggedOdoGapKm)} km",
-                                                            color = WarningRed,
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontSize = 11.sp,
-                                                            fontFamily = FontFamily.Monospace
-                                                        )
-                                                        Text(
-                                                            text = "Cluster ODO advanced from ${String.format(java.util.Locale.US, "%.1f", tripItem.prevTripEndOdoKm ?: 0.0)} km → ${String.format(java.util.Locale.US, "%.1f", tripItem.startOdometerKm ?: 0.0)} km between trips without OBD logging.",
-                                                            color = TextSecondaryDark,
-                                                            fontSize = 11.sp
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(modifier = Modifier.height(6.dp))
-                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                                    OutlinedButton(
-                                                        onClick = {
-                                                            gapToFill = tripItem
-                                                            showFillGapDialog = true
-                                                        },
-                                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CyberCyan),
-                                                        border = androidx.compose.foundation.BorderStroke(1.dp, CyberCyan),
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                        modifier = Modifier.height(30.dp)
-                                                    ) {
-                                                        Icon(Icons.Default.AddRoad, contentDescription = null, modifier = Modifier.size(14.dp), tint = CyberCyan)
-                                                        Spacer(Modifier.width(4.dp))
-                                                        Text("Fill Missing Trip (+${String.format(java.util.Locale.US, "%.1f", tripItem.unloggedOdoGapKm)} km)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
                                     RecordingItemCard(
                                         recording = rec,
                                         tripItem = tripItem,
                                         resolvedFuelTag = fuelTagsById[rec.metadata.sessionId],
+                                        auditFinding = audit[rec.metadata.sessionId],
+                                        onFillGap = { gap -> auditGap = gap; showFillGapDialog = true },
+                                        onArchiveCandidate = { parent -> archiveCandidate = rec.metadata.sessionId to parent },
                                         children = childrenByParent[rec.metadata.sessionId].orEmpty(),
                                         onOpenChild = onNavigateToTripDetail,
                                         loadOdo = { viewModel.loadOdometerPoints(rec) },
@@ -807,6 +774,9 @@ fun RecordingsScreen(
                             recording = rec,
                             tripItem = null,
                             resolvedFuelTag = fuelTagsById[rec.metadata.sessionId],
+                            auditFinding = audit[rec.metadata.sessionId],
+                            onFillGap = { gap -> auditGap = gap; showFillGapDialog = true },
+                            onArchiveCandidate = { parent -> archiveCandidate = rec.metadata.sessionId to parent },
                             children = childrenByParent[rec.metadata.sessionId].orEmpty(),
                             onOpenChild = onNavigateToTripDetail,
                             loadOdo = { viewModel.loadOdometerPoints(rec) },
@@ -868,7 +838,7 @@ fun RecordingsScreen(
                                 ).forEach { (limit, label) ->
                                     val isSelected = trendWindowLimit == limit
                                     Surface(
-                                        modifier = Modifier.clickable { trendWindowLimit = limit },
+                                        modifier = Modifier.clickable { trendWindowLimit = limit; loadTrends = true },
                                         shape = RoundedCornerShape(6.dp),
                                         color = if (isSelected) CyberCyan.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                                         border = if (isSelected) BorderStroke(1.dp, CyberCyan) else null
@@ -884,7 +854,9 @@ fun RecordingsScreen(
                                 }
                             }
                         }
-                        if (trends.size >= 2) {
+                        if (!loadTrends) {
+                            Text("Choose a range above to load trends. Disabled by default to reduce memory use.", color = TextSecondaryDark, fontSize = 12.sp)
+                        } else if (trends.size >= 2) {
                             TrendRow("avg engine rpm", trends.mapNotNull { it.avgRpm }, "%.0f", NeonEmerald)
                             TrendRow("avg speed (km/h)", trends.mapNotNull { it.avgSpeedKmh }, "%.1f", CyberCyan)
                             TrendRow("avg engine load (%)", trends.mapNotNull { it.avgLoadPct }, "%.1f", ElectricAmber)
@@ -1063,25 +1035,45 @@ fun RecordingsScreen(
         )
     }
 
+    archiveCandidate?.let { (child, parent) ->
+        AlertDialog(
+            onDismissRequest = { archiveCandidate = null },
+            title = { Text("Archive possible merged leg?") },
+            text = { Text("This recording overlaps the merged run in time and odometer, but that does not prove identical data. Check both trips first. Archiving hides this card and keeps its files as a child of the merged run. Deleting the merged run restores it.") },
+            confirmButton = { TextButton(onClick = {
+                archiveCandidate = null
+                coroutineScope.launch {
+                    runCatching { viewModel.archiveMergedLeg(parent, child) }
+                        .onSuccess { Toast.makeText(context, "Leg archived under merged run", Toast.LENGTH_LONG).show() }
+                        .onFailure { Toast.makeText(context, "Could not archive leg: ${it.message}", Toast.LENGTH_LONG).show() }
+                }
+            }) { Text("Archive leg") } },
+            dismissButton = { TextButton(onClick = { archiveCandidate = null }) { Text("Keep both") } }
+        )
+    }
+
     if (showFillGapDialog) {
         com.example.ui.components.FillMissingTripDialog(
-            initialStartOdoKm = gapToFill?.prevTripEndOdoKm,
-            initialEndOdoKm = gapToFill?.startOdometerKm,
-            initialStartMs = gapToFill?.prevTripEndMs,
-            initialEndMs = gapToFill?.startMs,
+            initialStartOdoKm = auditGap?.fromOdo ?: gapToFill?.prevTripEndOdoKm,
+            initialEndOdoKm = auditGap?.toOdo ?: gapToFill?.startOdometerKm,
+            initialStartMs = auditGap?.afterMs ?: gapToFill?.prevTripEndMs,
+            initialEndMs = auditGap?.beforeMs ?: gapToFill?.startMs,
             onDismiss = {
                 showFillGapDialog = false
                 gapToFill = null
+                auditGap = null
             },
             onSave = { request ->
                 viewModel.createManualTrip(request)
                 showFillGapDialog = false
                 gapToFill = null
+                auditGap = null
             },
             onSaveService = { request ->
                 viewModel.logServiceInspection(request)
                 showFillGapDialog = false
                 gapToFill = null
+                auditGap = null
             }
         )
     }
@@ -1093,6 +1085,9 @@ fun RecordingItemCard(
     recording: SavedRecording,
     tripItem: com.example.analysis.DailyTripCostAggregator.DayTripItem? = null,
     resolvedFuelTag: FuelBrandTagger.FuelTagInfo? = null,
+    auditFinding: com.example.analysis.TripHistoryAudit.Finding? = null,
+    onFillGap: (com.example.analysis.TripHistoryAudit.Gap) -> Unit = {},
+    onArchiveCandidate: (String) -> Unit = {},
     children: List<com.example.data.db.entities.TripEntity> = emptyList(),
     onOpenChild: (String) -> Unit = {},
     loadOdo: (suspend () -> List<com.example.analysis.TripFuelSummary.SamplePoint>)? = null,
@@ -1356,6 +1351,21 @@ fun RecordingItemCard(
                         )
                     }
                 }
+            }
+
+            auditFinding?.gap?.let { gap ->
+                Text(
+                    "Possible missing drive: ODO ${String.format(Locale.US, "%,.1f", gap.fromOdo)} → ${String.format(Locale.US, "%,.1f", gap.toOdo)} km (Δ +${String.format(Locale.US, "%.1f", gap.toOdo - gap.fromOdo)} km)",
+                    color = WarningRed, fontSize = 11.sp
+                )
+                TextButton(onClick = { onFillGap(gap) }) { Text("Review / fill missing trip") }
+            }
+            auditFinding?.continuationOf?.let {
+                Text("Previous trip ended within 120 minutes — possible same journey. Review before merging.", color = CyberCyan, fontSize = 11.sp)
+            }
+            auditFinding?.possibleMergedParent?.let { parent ->
+                Text("Possible duplicate of merged run $parent (time and odometer overlap; verify raw data).", color = ElectricAmber, fontSize = 11.sp)
+                TextButton(onClick = { onArchiveCandidate(parent) }) { Text("Review archive") }
             }
 
             if (children.isNotEmpty()) {

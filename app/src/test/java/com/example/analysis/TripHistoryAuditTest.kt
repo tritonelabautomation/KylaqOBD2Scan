@@ -1,0 +1,39 @@
+package com.example.analysis
+
+import com.example.data.SessionRecoveryPolicy
+import org.junit.Assert.*
+import org.junit.Test
+
+class TripHistoryAuditTest {
+    private val t = 1_700_000_000_000L
+    private fun trip(id: String, start: Long, end: Long?, a: Double?, b: Double?, title: String = id) =
+        TripHistoryAudit.Trip(id, title, t + start, end?.let { t + it }, a, b)
+
+    @Test fun `gap and 120 minute boundary compare chronological endpoints`() {
+        val first = trip("a", 0, 60_000, 100.0, 110.0)
+        val second = trip("b", 60_000 + 120 * 60_000L, 122 * 60_000L, 145.0, 150.0)
+        val third = trip("c", 122 * 60_000L + 120 * 60_000L + 1, 250 * 60_000L, 150.0, 160.0)
+        val audit = TripHistoryAudit.audit(listOf(third, first, second))
+        assertEquals("a", audit["b"]?.continuationOf)
+        assertEquals(35.0, audit["b"]!!.gap!!.toOdo - audit["b"]!!.gap!!.fromOdo, 0.001)
+        assertNull(audit["c"]?.continuationOf)
+        assertTrue(SessionRecoveryPolicy.isResumable(120 * 60_000L))
+        assertFalse(SessionRecoveryPolicy.isResumable(120 * 60_000L + 1))
+    }
+
+    @Test fun `merged overlaps are only suspects and do not create artificial gaps`() {
+        val parent = trip("m", 0, 2000, 100.0, 150.0, "Merged Run 1")
+        val child = trip("leg", 500, 1500, 110.0, 140.0)
+        val next = trip("next", 3000, 4000, 155.0, 160.0)
+        val audit = TripHistoryAudit.audit(listOf(child, next, parent))
+        assertEquals("m", audit["leg"]?.possibleMergedParent)
+        assertEquals(5.0, audit["next"]!!.gap!!.toOdo - audit["next"]!!.gap!!.fromOdo, 0.001)
+    }
+
+    @Test fun `unknown endpoints never invent a gap or duplicate`() {
+        val audit = TripHistoryAudit.audit(listOf(trip("a", 0, null, null, null), trip("b", 5000, 6000, 3.0, 4.0)))
+        assertNull(audit["b"]?.gap)
+        assertNull(audit["b"]?.continuationOf)
+        assertNull(audit["b"]?.possibleMergedParent)
+    }
+}

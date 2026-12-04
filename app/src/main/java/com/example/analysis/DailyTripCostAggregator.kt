@@ -179,9 +179,10 @@ object DailyTripCostAggregator {
         for (i in 1 until sortedTripsChronological.size) {
             val prev = sortedTripsChronological[i - 1]
             val curr = sortedTripsChronological[i]
-            val prevEndOdo = prev.endOdometerKm ?: prev.startOdometerKm?.let { it + prev.distanceKm }
+            val prevEndOdo = prev.endOdometerKm
             val currStartOdo = curr.startOdometerKm
-            if (prevEndOdo != null && currStartOdo != null) {
+            if (prevEndOdo != null && currStartOdo != null &&
+                prev.durationSeconds > 0 && curr.startTimestampMs >= prev.startTimestampMs + prev.durationSeconds * 1000L) {
                 val gap = currStartOdo - prevEndOdo
                 if (gap >= 0.5) { // 0.5 km or more unlogged driving gap between trips
                     val prevEndMs = prev.startTimestampMs + prev.durationSeconds * 1000L

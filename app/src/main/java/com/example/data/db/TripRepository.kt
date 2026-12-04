@@ -37,8 +37,16 @@ class TripRepository(context: Context) {
     fun childrenFlow(parentId: String): Flow<List<TripEntity>> = tripDao.getChildrenFlow(parentId)
 
     suspend fun linkMergedChildren(parentId: String, childIds: List<String>) = db.withTransaction {
-        check(tripDao.getTripById(parentId) != null) { "Merged trip was not saved" }
+        val parent = tripDao.getTripById(parentId)
+        check(parent != null && parent.mergedIntoId == null) { "Merged trip is unavailable" }
+        check(parentId !in childIds && childIds.distinct().size == childIds.size) { "Invalid child trips" }
         check(tripDao.linkChildren(childIds, parentId) == childIds.size) { "Some selected trips are unavailable or already merged" }
+    }
+    suspend fun archivePossibleMergedLeg(parentId: String, childId: String) = db.withTransaction {
+        val parent = tripDao.getTripById(parentId)
+        check(parent != null && parent.mergedIntoId == null && parent.title.startsWith("Merged Run", ignoreCase = true)) { "Merged trip is unavailable" }
+        check(parentId != childId) { "A trip cannot contain itself" }
+        check(tripDao.linkChildren(listOf(childId), parentId) == 1) { "Leg is unavailable or already archived" }
     }
     val allVehiclesFlow: Flow<List<VehicleEntity>> = newEntitiesDao.getAllVehicles()
     val protocolTestResultsFlow: Flow<List<ProtocolTestResultEntity>> = newEntitiesDao.getProtocolTestResults()

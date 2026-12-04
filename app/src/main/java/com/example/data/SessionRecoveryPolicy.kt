@@ -152,7 +152,7 @@ object SessionRecoveryPolicy {
      * and the restart opened a brand-new session). Inside this window a restart APPENDS
      * to the same session; past it, the drive is genuinely over and recovery finalizes.
      */
-    const val RESUME_WINDOW_MS: Long = 15 * 60_000L
+    const val RESUME_WINDOW_MS: Long = 120 * 60_000L
 
     /** True while a cut-off journal is fresh enough to resume rather than recover. */
     fun isResumable(lastRowAgeMs: Long, windowMs: Long = RESUME_WINDOW_MS): Boolean =
