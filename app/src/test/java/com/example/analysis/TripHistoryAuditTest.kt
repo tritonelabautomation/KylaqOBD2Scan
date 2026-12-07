@@ -55,4 +55,17 @@ class TripHistoryAuditTest {
         assertEquals(listOf("leg"), groups["leg"])
     }
 
+    @Test fun `cross day odometer gap reports screenshot values`() {
+        val first = trip("dec6", 0, 60_000, 7153.0, 7169.8)
+        val second = trip("dec7", 15 * 60 * 60_000L, 16 * 60 * 60_000L, 7219.6, 7250.7)
+        val gap = TripHistoryAudit.audit(listOf(second, first))["dec7"]!!.gap!!
+        assertEquals(49.8, gap.toOdo - gap.fromOdo, 0.001)
+    }
+
+    @Test fun `overlap does not assert a gap between those trips`() {
+        val a = trip("a", 0, 5000, 100.0, 110.0)
+        val b = trip("b", 3000, 6000, 130.0, 140.0)
+        assertNull(TripHistoryAudit.audit(listOf(a, b))["b"]?.gap)
+    }
+
 }

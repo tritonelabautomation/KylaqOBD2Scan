@@ -60,6 +60,13 @@ interface TelemetrySampleDao {
     )
     suspend fun samplesForTripPids(tripId: String, pids: List<String>): List<SampleRow>
 
+    /** Match the odometer readings shown on cards without materializing a whole long trip. */
+    @Query("SELECT timestamp, pid, numericValue FROM telemetry_samples WHERE tripId = :tripId AND pid IN ('A6', '01A6', 'a6', '01a6') AND numericValue IS NOT NULL AND numericValue >= 0 ORDER BY timestamp ASC, sequence ASC LIMIT 1")
+    suspend fun firstOdometerForTrip(tripId: String): SampleRow?
+
+    @Query("SELECT timestamp, pid, numericValue FROM telemetry_samples WHERE tripId = :tripId AND pid IN ('A6', '01A6', 'a6', '01a6') AND numericValue IS NOT NULL AND numericValue >= 0 ORDER BY timestamp DESC, sequence DESC LIMIT 1")
+    suspend fun lastOdometerForTrip(tripId: String): SampleRow?
+
     /** Newest stored value of one PID: the odometer/level readout when no session is live. */
     @Query(
         "SELECT numericValue FROM telemetry_samples WHERE pid = :pid AND numericValue IS NOT NULL " +

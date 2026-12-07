@@ -33,6 +33,7 @@ import com.example.update.UpdateManager
 import com.example.update.UpdateUiState
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -587,18 +588,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    /** Lightweight full-history audit: stream only odometer endpoints, never load raw runs. */
-    suspend fun auditTripHistory(): Map<String, com.example.analysis.TripHistoryAudit.Finding> = withContext(Dispatchers.IO) {
-        val hidden = recordingManager.tripRepository.hiddenTripIds()
-        val rows = savedRecordings.value.filter { it.metadata.sessionId !in hidden }.map { rec ->
-            val endpoints = com.example.data.CsvExporter.readOdometerEndpoints(rec.transactionCsvFile)
+    data class HistoryAuditResult(
+        val findings: Map<String, com.example.analysis.TripHistoryAudit.Finding>,
+        val missingEndpoints: Int,
+        val unreadableSources: Int
+    )
+
+    /** Read only endpoints, not entire recordings. Findings are published after the full scan:
+     * an older overlapping or merged recording may change the result for a newer pair. */
+    suspend fun auditTripHistory(
+        onProgress: suspend (Int, Int) -> Unit = { _, _ -> }
+    ): HistoryAuditResult = withContext(Dispatchers.IO) {
+        val repo = recordingManager.tripRepository
+        val hidden = repo.hiddenTripIds()
+        val recordings = savedRecordings.value.filter { it.metadata.sessionId !in hidden }.sortedByDescending {
+            com.example.data.RecordTime.parseMillis(it.metadata.startTimeUtc) ?: it.jsonFile.lastModified()
+        }
+        val rows = mutableListOf<com.example.analysis.TripHistoryAudit.Trip>()
+        var unreadable = 0
+        var missing = 0
+        for ((index, rec) in recordings.withIndex()) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val endpoints = try { loadOdometerPoints(rec) } catch (e: java.io.IOException) {
+                unreadable++
+                emptyList()
+            }
+            if (endpoints.isEmpty()) missing++
             val start = com.example.data.RecordTime.parseMillis(rec.metadata.startTimeUtc) ?: rec.jsonFile.lastModified()
             val end = com.example.data.RecordTime.parseMillis(rec.metadata.endTimeUtc)
                 ?: endpoints.lastOrNull()?.timestampMs?.takeIf { it >= start }
-            com.example.analysis.TripHistoryAudit.Trip(rec.metadata.sessionId, rec.metadata.sessionName, start, end,
-                endpoints.firstOrNull()?.value, endpoints.lastOrNull()?.value)
+            rows.add(com.example.analysis.TripHistoryAudit.Trip(rec.metadata.sessionId, rec.metadata.sessionName, start, end,
+                endpoints.firstOrNull()?.value, endpoints.lastOrNull()?.value))
+            if (index == 0 || (index + 1) % 5 == 0 || index + 1 == recordings.size) {
+                withContext(Dispatchers.Main) { onProgress(index + 1, recordings.size) }
+            }
         }
-        com.example.analysis.TripHistoryAudit.audit(rows)
+        HistoryAuditResult(com.example.analysis.TripHistoryAudit.audit(rows), missing, unreadable)
     }
 
     suspend fun archiveMergedLeg(parentId: String, childId: String) {
@@ -646,9 +671,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun loadOdometerPoints(rec: SavedRecording): List<com.example.analysis.TripFuelSummary.SamplePoint> {
-        val rows = recordingManager.tripRepository.samplesForTripPids(rec.metadata.sessionId, listOf("A6", "01A6"))
+        val rows = recordingManager.tripRepository.odometerEndpoints(rec.metadata.sessionId)
         if (rows.isNotEmpty()) return rows.map { com.example.analysis.TripFuelSummary.SamplePoint(it.pid, it.timestamp, it.numericValue) }
-        return com.example.data.CsvExporter.readOdometerEndpoints(rec.transactionCsvFile)
+        // Same disk choice as the trip-card fallback when no Room samples exist.
+        val tx = rec.transactionCsvFile.takeIf { it.exists() && it.length() > 0 }
+            ?: recordingManager.journal.txFile(rec.metadata.sessionId)
+        return com.example.data.CsvExporter.readOdometerEndpoints(tx)
     }
 
     fun samplePointsFromRecordingDisk(rec: SavedRecording): List<com.example.analysis.TripFuelSummary.SamplePoint> {

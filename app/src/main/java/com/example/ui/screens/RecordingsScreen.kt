@@ -139,11 +139,15 @@ fun RecordingsScreen(
     var auditStatus by remember { mutableStateOf("Checking all recorded trips…") }
     var archiveCandidate by remember { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(savedRecordings, tripRows) {
+        audit = emptyMap()
         auditStatus = "Checking all recorded trips…"
         try {
-            val findings = viewModel.auditTripHistory()
-            audit = findings
-            auditStatus = "History checked: ${findings.values.count { it.gap != null }} possible odometer gaps, ${findings.values.count { it.possibleMergedParent != null }} possible merged duplicates. Missing endpoints cannot be checked."
+            val result = viewModel.auditTripHistory { checked, total ->
+                auditStatus = "Checking trips $checked / $total…"
+            }
+            audit = result.findings
+            auditStatus = "History checked: ${audit.values.count { it.gap != null }} possible odometer gaps, ${audit.values.count { it.possibleMergedParent != null }} possible merged duplicates. ${result.missingEndpoints} trips lack odometer readings" +
+                (if (result.unreadableSources > 0) " (${result.unreadableSources} unreadable sources)" else "") + "."
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -480,6 +484,17 @@ fun RecordingsScreen(
         ) {
             item(key = "history_audit_status") {
                 Text(auditStatus, color = TextSecondaryDark, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+            val flaggedGaps = audit.entries.filter { it.value.gap != null }.sortedByDescending { it.value.gap!!.beforeMs }
+            items(flaggedGaps, key = { "odo_gap_${it.key}" }) { finding ->
+                val gap = finding.value.gap!!
+                Card(colors = CardDefaults.cardColors(containerColor = WarningRed.copy(alpha = 0.12f))) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Text("Possible missing drive: ${String.format(Locale.US, "%,.1f", gap.fromOdo)} → ${String.format(Locale.US, "%,.1f", gap.toOdo)} km (Δ +${String.format(Locale.US, "%.1f", gap.toOdo - gap.fromOdo)} km)", color = WarningRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Odometer changed between recordings. Review before creating a trip.", color = TextSecondaryDark, fontSize = 11.sp)
+                        TextButton(onClick = { auditGap = gap; showFillGapDialog = true }) { Text("Review / fill missing trip") }
+                    }
+                }
             }
             if (activeMonth != null) {
                 item(key = "monthly_price_card") {

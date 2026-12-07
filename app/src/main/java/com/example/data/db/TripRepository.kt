@@ -104,6 +104,12 @@ class TripRepository(context: Context) {
         tripDao.getAllTrips().take(limit)
     }
 
+    suspend fun odometerEndpoints(tripId: String): List<SampleRow> = withContext(Dispatchers.IO) {
+        val first = sampleDao.firstOdometerForTrip(tripId)
+        val last = sampleDao.lastOdometerForTrip(tripId)
+        listOfNotNull(first, last).distinct()
+    }
+
     suspend fun samplesForTrips(tripIds: List<String>, pids: List<String>): List<TelemetrySampleEntity> = withContext(Dispatchers.IO) {
         if (tripIds.isEmpty()) emptyList() else {
             val expanded = pids.flatMap { p ->
