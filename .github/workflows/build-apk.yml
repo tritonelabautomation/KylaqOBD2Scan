@@ -57,11 +57,12 @@ jobs:
           echo '```' >> /tmp/install-report.md
           stage="installing build 893"
           echo 'Install 893:' >> /tmp/install-report.md
-          adb install "$apk893" 2>&1 | tee -a /tmp/install-report.md
+          adb install -g "$apk893" 2>&1 | tee -a /tmp/install-report.md
           stage="creating private test data"
           adb shell "run-as $pkg sh -c 'mkdir -p files && echo preserved > files/ci_update_sentinel'" 2>&1 | tee -a /tmp/install-report.md
           stage="starting 893 app for UI inspection"
           adb shell appops set "$pkg" REQUEST_INSTALL_PACKAGES allow
+          adb shell dumpsys deviceidle whitelist +"$pkg" >/dev/null
           adb shell am start -n "$pkg/com.example.MainActivity" >> /tmp/install-report.md 2>&1
           sleep 30
           adb shell uiautomator dump /sdcard/ci-window.xml >/dev/null
