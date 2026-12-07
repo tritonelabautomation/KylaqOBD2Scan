@@ -35,15 +35,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          stage="finding APKs"
+          trap 'status=$?; if [ "$status" -ne 0 ]; then printf "### APK compatibility check failed at %s (status %s).\n" "$stage" "$status" > /tmp/apk-compat-report.md; fi' EXIT
           apk1=$(find /tmp/apk-893 -name '*.apk' -type f -print -quit)
           apk2=$(find /tmp/apk-896 -name '*.apk' -type f -print -quit)
           test -n "$apk1" && test -n "$apk2"
+          stage="finding Android build tools"
           tools=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1 | xargs dirname)
           test -x "$tools/apksigner" && test -x "$tools/aapt"
+          stage="verifying 893 APK"
           "$tools/apksigner" verify --print-certs "$apk1" > /tmp/sign-893
+          stage="verifying 896 APK"
           "$tools/apksigner" verify --print-certs "$apk2" > /tmp/sign-896
-          "$tools/aapt" dump badging "$apk1" | head -1 > /tmp/package-893
-          "$tools/aapt" dump badging "$apk2" | head -1 > /tmp/package-896
+          stage="reading APK metadata"
+          "$tools/aapt" dump badging "$apk1" | sed -n '1p' > /tmp/package-893
+          "$tools/aapt" dump badging "$apk2" | sed -n '1p' > /tmp/package-896
+          stage="extracting certificate hashes"
           cert1=$(grep -F 'Signer #1 certificate SHA-256 digest:' /tmp/sign-893 | head -1)
           cert2=$(grep -F 'Signer #1 certificate SHA-256 digest:' /tmp/sign-896 | head -1)
           test -n "$cert1" && test -n "$cert2"
