@@ -590,6 +590,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     data class HistoryAuditResult(
         val findings: Map<String, com.example.analysis.TripHistoryAudit.Finding>,
+        val trips: Map<String, com.example.analysis.TripHistoryAudit.Trip>,
         val missingEndpoints: Int,
         val unreadableSources: Int
     )
@@ -623,11 +624,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.Main) { onProgress(index + 1, recordings.size) }
             }
         }
-        HistoryAuditResult(com.example.analysis.TripHistoryAudit.audit(rows), missing, unreadable)
+        HistoryAuditResult(com.example.analysis.TripHistoryAudit.audit(rows), rows.associateBy { it.id }, missing, unreadable)
     }
 
     suspend fun archiveMergedLeg(parentId: String, childId: String) {
         recordingManager.tripRepository.archivePossibleMergedLeg(parentId, childId)
+    }
+
+    suspend fun restoreArchivedLeg(parentId: String, childId: String) {
+        recordingManager.tripRepository.restoreArchivedLeg(parentId, childId)
     }
 
     /**

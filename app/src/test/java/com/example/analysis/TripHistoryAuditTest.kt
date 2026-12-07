@@ -68,4 +68,23 @@ class TripHistoryAuditTest {
         assertNull(TripHistoryAudit.audit(listOf(a, b))["b"]?.gap)
     }
 
+    @Test fun `two separate legs inside merged time and odometer range are both candidates`() {
+        val parent = trip("merged", 0, 200_000, 7000.0, 7050.0, "Merged Run 1")
+        val first = trip("leg1", 0, 100_000, 7000.0, 7020.0)
+        val second = trip("leg2", 100_001, 200_000, 7020.0, 7050.0)
+        val result = TripHistoryAudit.audit(listOf(second, parent, first))
+        assertEquals("merged", result["leg1"]?.possibleMergedParent)
+        assertEquals("merged", result["leg2"]?.possibleMergedParent)
+        assertNull(result["merged"]?.possibleMergedParent)
+    }
+
+    @Test fun `matching odometer alone and missing readings do not prove duplicate`() {
+        val parent = trip("merged", 0, 200_000, 7000.0, 7050.0, "Merged Run 1")
+        val otherDay = trip("other", 86_400_000, 86_500_000, 7000.0, 7050.0)
+        val noOdo = trip("unknown", 1_000, 2_000, null, null)
+        val audit = TripHistoryAudit.audit(listOf(parent, otherDay, noOdo))
+        assertNull(audit["other"]?.possibleMergedParent)
+        assertNull(audit["unknown"]?.possibleMergedParent)
+    }
+
 }

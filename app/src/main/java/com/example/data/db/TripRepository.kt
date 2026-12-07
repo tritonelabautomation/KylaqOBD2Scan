@@ -48,6 +48,9 @@ class TripRepository(context: Context) {
         check(parentId != childId) { "A trip cannot contain itself" }
         check(tripDao.linkChildren(listOf(childId), parentId) == 1) { "Leg is unavailable or already archived" }
     }
+    suspend fun restoreArchivedLeg(parentId: String, childId: String) = db.withTransaction {
+        check(tripDao.releaseChild(parentId, childId) == 1) { "Archived leg is no longer linked to that trip" }
+    }
     val allVehiclesFlow: Flow<List<VehicleEntity>> = newEntitiesDao.getAllVehicles()
     val protocolTestResultsFlow: Flow<List<ProtocolTestResultEntity>> = newEntitiesDao.getProtocolTestResults()
     val dtcRecordsFlow: Flow<List<DtcRecordEntity>> = newEntitiesDao.getDtcRecords()

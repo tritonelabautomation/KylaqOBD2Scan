@@ -136,22 +136,29 @@ fun RecordingsScreen(
     var gapToFill by remember { mutableStateOf<DailyTripCostAggregator.DayTripItem?>(null) }
     var auditGap by remember { mutableStateOf<com.example.analysis.TripHistoryAudit.Gap?>(null) }
     var audit by remember { mutableStateOf<Map<String, com.example.analysis.TripHistoryAudit.Finding>>(emptyMap()) }
+    var auditTrips by remember { mutableStateOf<Map<String, com.example.analysis.TripHistoryAudit.Trip>>(emptyMap()) }
+    var showDuplicateMatches by remember { mutableStateOf(true) }
+    var showRetainedOriginals by remember { mutableStateOf(false) }
     var auditStatus by remember { mutableStateOf("Checking all recorded trips…") }
     var archiveCandidate by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var restoreCandidate by remember { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(savedRecordings, tripRows) {
         audit = emptyMap()
+        auditTrips = emptyMap()
         auditStatus = "Checking all recorded trips…"
         try {
             val result = viewModel.auditTripHistory { checked, total ->
                 auditStatus = "Checking trips $checked / $total…"
             }
             audit = result.findings
-            auditStatus = "History checked: ${audit.values.count { it.gap != null }} possible odometer gaps, ${audit.values.count { it.possibleMergedParent != null }} possible merged duplicates. ${result.missingEndpoints} trips lack odometer readings" +
+            auditTrips = result.trips
+            auditStatus = "History checked: ${audit.values.count { it.gap != null }} possible odometer gaps, ${audit.values.count { it.possibleMergedParent != null }} separate trips possibly included in merged runs. ${result.missingEndpoints} trips lack odometer readings" +
                 (if (result.unreadableSources > 0) " (${result.unreadableSources} unreadable sources)" else "") + "."
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             audit = emptyMap()
+            auditTrips = emptyMap()
             auditStatus = "History check incomplete: ${e.message ?: e.javaClass.simpleName}"
         }
     }
@@ -485,6 +492,74 @@ fun RecordingsScreen(
             item(key = "history_audit_status") {
                 Text(auditStatus, color = TextSecondaryDark, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
             }
+            val duplicateGroups = audit.entries.filter { it.value.possibleMergedParent != null }
+                .groupBy { it.value.possibleMergedParent!! }
+                .entries.sortedByDescending { auditTrips[it.key]?.startMs ?: 0L }
+            if (duplicateGroups.isNotEmpty()) {
+                item(key = "duplicate_review_heading") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                        TextButton(onClick = { showDuplicateMatches = !showDuplicateMatches }) {
+                            Text((if (showDuplicateMatches) "Hide" else "Show") + " possible merged duplicates (${duplicateGroups.sumOf { it.value.size }})", fontWeight = FontWeight.Bold, color = ElectricAmber)
+                        }
+                        Text("Matching time and odometer ranges suggest overlap, not proof the data is identical. Both may be counted until you review and archive a leg.", color = TextSecondaryDark, fontSize = 11.sp)
+                    }
+                }
+                if (showDuplicateMatches) {
+                    items(duplicateGroups, key = { "duplicate_parent_${it.key}" }) { group ->
+                        val parent = savedRecordingsMap[group.key]
+                        val parentAudit = auditTrips[group.key]
+                        if (parent != null && parentAudit != null) {
+                            Card(colors = CardDefaults.cardColors(containerColor = ElectricAmber.copy(alpha = 0.10f))) {
+                                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Possible merged duplicates", color = ElectricAmber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text("Merged: ${parent.metadata.sessionName} · ${parent.metadata.sessionId}", color = TextPrimaryDark, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                    Text("Time: ${com.example.data.RecordTime.dateTime(parent.metadata.startTimeUtc)} → ${com.example.data.RecordTime.dateTime(parent.metadata.endTimeUtc)} IST", color = TextSecondaryDark, fontSize = 11.sp)
+                                    Text("ODO: ${formatAuditOdo(parentAudit.startOdo)} → ${formatAuditOdo(parentAudit.endOdo)} km", color = TextSecondaryDark, fontSize = 11.sp)
+                                    TextButton(onClick = { onNavigateToTripDetail(group.key) }) { Text("Open merged trip") }
+                                    group.value.sortedBy { auditTrips[it.key]?.startMs ?: 0L }.forEach { candidate ->
+                                        val leg = savedRecordingsMap[candidate.key]
+                                        val legAudit = auditTrips[candidate.key]
+                                        if (leg != null && legAudit != null) {
+                                            HorizontalDivider(color = TextSecondaryDark.copy(alpha = 0.25f))
+                                            Text("Separate: ${leg.metadata.sessionName} · ${leg.metadata.sessionId}", color = TextPrimaryDark, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                            Text("Time: ${com.example.data.RecordTime.dateTime(leg.metadata.startTimeUtc)} → ${com.example.data.RecordTime.dateTime(leg.metadata.endTimeUtc)} IST", color = TextSecondaryDark, fontSize = 11.sp)
+                                            Text("ODO: ${formatAuditOdo(legAudit.startOdo)} → ${formatAuditOdo(legAudit.endOdo)} km", color = TextSecondaryDark, fontSize = 11.sp)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                TextButton(onClick = { onNavigateToTripDetail(candidate.key) }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Open", fontSize = 12.sp) }
+                                                TextButton(onClick = { archiveCandidate = candidate.key to group.key }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Archive", fontSize = 12.sp) }
+                                                TextButton(onClick = { deletingRecording = leg }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Delete", color = WarningRed, fontSize = 12.sp) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (childrenByParent.isNotEmpty()) {
+                item(key = "retained_originals") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                        TextButton(onClick = { showRetainedOriginals = !showRetainedOriginals }) {
+                            Text((if (showRetainedOriginals) "Hide" else "Show") + " retained original trips (${childrenByParent.values.sumOf { it.size }})", color = CyberCyan)
+                        }
+                        Text("Retained originals are hidden from the main history and totals; their files remain on the phone.", color = TextSecondaryDark, fontSize = 11.sp)
+                        if (showRetainedOriginals) {
+                            childrenByParent.forEach { (parentId, children) ->
+                                val parentName = tripRows.firstOrNull { it.id == parentId }?.title ?: parentId.orEmpty()
+                                Text("Merged: $parentName", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextPrimaryDark, modifier = Modifier.padding(top = 8.dp))
+                                children.forEach { child ->
+                                    Text("${child.title} · ${com.example.data.RecordTime.dateTime(child.startTimeUtc)} · ${child.id}", fontSize = 11.sp, color = TextSecondaryDark)
+                                    Row {
+                                        TextButton(onClick = { onNavigateToTripDetail(child.id) }) { Text("Open") }
+                                        if (parentId != null) TextButton(onClick = { restoreCandidate = parentId to child.id }) { Text("Restore separate trip") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             val flaggedGaps = audit.entries.filter { it.value.gap != null }.sortedByDescending { it.value.gap!!.beforeMs }
             items(flaggedGaps, key = { "odo_gap_${it.key}" }) { finding ->
                 val gap = finding.value.gap!!
@@ -739,6 +814,7 @@ fun RecordingsScreen(
                                         onArchiveCandidate = { parent -> archiveCandidate = rec.metadata.sessionId to parent },
                                         children = childrenByParent[rec.metadata.sessionId].orEmpty(),
                                         onOpenChild = onNavigateToTripDetail,
+                                        onRestoreChild = { child -> restoreCandidate = rec.metadata.sessionId to child },
                                         loadOdo = { viewModel.loadOdometerPoints(rec) },
                                         isSelected = isSelected,
                                         selectionMode = selectionMode,
@@ -819,6 +895,7 @@ fun RecordingsScreen(
                             onArchiveCandidate = { parent -> archiveCandidate = rec.metadata.sessionId to parent },
                             children = childrenByParent[rec.metadata.sessionId].orEmpty(),
                             onOpenChild = onNavigateToTripDetail,
+                            onRestoreChild = { child -> restoreCandidate = rec.metadata.sessionId to child },
                             loadOdo = { viewModel.loadOdometerPoints(rec) },
                             isSelected = isSelected,
                             selectionMode = selectionMode,
@@ -1018,7 +1095,11 @@ fun RecordingsScreen(
         AlertDialog(
             onDismissRequest = { deletingRecording = null },
             title = { Text("Delete Trip ${rec.metadata.sessionName}?") },
-            text = { Text("This permanently removes this trip and its local files. Retained child legs return to the main list.") },
+            text = { Text(
+                (if (audit[rec.metadata.sessionId]?.possibleMergedParent != null)
+                    "Time and odometer overlap do not prove that the merged trip contains every sample. " else "") +
+                    "This permanently removes this trip and its local files. Retained child legs return to the main list. Archive instead if you want to keep the original."
+            ) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1079,7 +1160,7 @@ fun RecordingsScreen(
         AlertDialog(
             onDismissRequest = { archiveCandidate = null },
             title = { Text("Archive possible merged leg?") },
-            text = { Text("This recording overlaps the merged run in time and odometer, but that does not prove identical data. Check both trips first. Archiving hides this card and keeps its files as a child of the merged run. Deleting the merged run restores it.") },
+            text = { Text("This recording overlaps the merged run in time and odometer, but that does not prove identical data. Check both trips first. Archiving hides the separate trip from history and totals but keeps its files under the merged trip. You can restore it from retained originals. Deleting the merged trip also restores its retained legs.") },
             confirmButton = { TextButton(onClick = {
                 archiveCandidate = null
                 coroutineScope.launch {
@@ -1089,6 +1170,23 @@ fun RecordingsScreen(
                 }
             }) { Text("Archive leg") } },
             dismissButton = { TextButton(onClick = { archiveCandidate = null }) { Text("Keep both") } }
+        )
+    }
+
+    restoreCandidate?.let { (parent, child) ->
+        AlertDialog(
+            onDismissRequest = { restoreCandidate = null },
+            title = { Text("Restore separate trip?") },
+            text = { Text("This shows the original trip in the main history again. It may be counted alongside the merged trip. No files are deleted.") },
+            confirmButton = { TextButton(onClick = {
+                restoreCandidate = null
+                coroutineScope.launch {
+                    runCatching { viewModel.restoreArchivedLeg(parent, child) }
+                        .onSuccess { Toast.makeText(context, "Separate trip restored", Toast.LENGTH_LONG).show() }
+                        .onFailure { Toast.makeText(context, "Could not restore trip: ${it.message}", Toast.LENGTH_LONG).show() }
+                }
+            }) { Text("Restore") } },
+            dismissButton = { TextButton(onClick = { restoreCandidate = null }) { Text("Cancel") } }
         )
     }
 
@@ -1119,6 +1217,9 @@ fun RecordingsScreen(
     }
 }
 
+private fun formatAuditOdo(value: Double?): String =
+    value?.let { String.format(Locale.US, "%,.1f", it) } ?: "unavailable"
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecordingItemCard(
@@ -1132,6 +1233,7 @@ fun RecordingItemCard(
     onArchiveCandidate: (String) -> Unit = {},
     children: List<com.example.data.db.entities.TripEntity> = emptyList(),
     onOpenChild: (String) -> Unit = {},
+    onRestoreChild: (String) -> Unit = {},
     loadOdo: (suspend () -> List<com.example.analysis.TripFuelSummary.SamplePoint>)? = null,
     isSelected: Boolean = false,
     selectionMode: Boolean = false,
@@ -1440,8 +1542,11 @@ fun RecordingItemCard(
                 }
                 if (expanded) {
                     children.forEach { child ->
-                        TextButton(onClick = { onOpenChild(child.id) }) {
-                            Text("${child.title} · ${com.example.data.RecordTime.dateTime(child.startTimeUtc)}")
+                        Column {
+                            TextButton(onClick = { onOpenChild(child.id) }) {
+                                Text("${child.title} · ${com.example.data.RecordTime.dateTime(child.startTimeUtc)}")
+                            }
+                            TextButton(onClick = { onRestoreChild(child.id) }) { Text("Restore separate trip") }
                         }
                     }
                 }

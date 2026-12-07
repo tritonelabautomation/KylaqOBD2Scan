@@ -24,6 +24,9 @@ interface TripDao {
     @Query("UPDATE trips SET mergedIntoId = NULL WHERE mergedIntoId = :parentId")
     suspend fun releaseChildren(parentId: String)
 
+    @Query("UPDATE trips SET mergedIntoId = NULL WHERE id = :childId AND mergedIntoId = :parentId")
+    suspend fun releaseChild(parentId: String, childId: String): Int
+
     @Query("SELECT * FROM trips WHERE id = :tripId LIMIT 1")
     suspend fun getTripById(tripId: String): TripEntity?
 
