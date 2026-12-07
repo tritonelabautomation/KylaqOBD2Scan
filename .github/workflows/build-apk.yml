@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           stage="finding APKs"
-          trap 'status=$?; if [ "$status" -ne 0 ]; then printf "### APK compatibility check failed at %s (status %s).\n" "$stage" "$status" > /tmp/apk-compat-report.md; fi' EXIT
+          trap 'status=$?; if [ "$status" -ne 0 ]; then { printf "### APK compatibility check failed at %s (status %s).\n\n" "$stage" "$status"; for f in /tmp/sign-893 /tmp/sign-896; do if [ -f "$f" ]; then echo "\`\`\`"; sed -n "1,20p" "$f"; echo "\`\`\`"; fi; done; } > /tmp/apk-compat-report.md; fi' EXIT
           apk1=$(find /tmp/apk-893 -name '*.apk' -type f -print -quit)
           apk2=$(find /tmp/apk-896 -name '*.apk' -type f -print -quit)
           test -n "$apk1" && test -n "$apk2"
@@ -44,9 +44,9 @@ jobs:
           tools=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1 | xargs dirname)
           test -x "$tools/apksigner" && test -x "$tools/aapt"
           stage="verifying 893 APK"
-          "$tools/apksigner" verify --print-certs "$apk1" > /tmp/sign-893
+          "$tools/apksigner" verify --verbose --print-certs "$apk1" > /tmp/sign-893 2>&1
           stage="verifying 896 APK"
-          "$tools/apksigner" verify --print-certs "$apk2" > /tmp/sign-896
+          "$tools/apksigner" verify --verbose --print-certs "$apk2" > /tmp/sign-896 2>&1
           stage="reading APK metadata"
           "$tools/aapt" dump badging "$apk1" | sed -n '1p' > /tmp/package-893
           "$tools/aapt" dump badging "$apk2" | sed -n '1p' > /tmp/package-896
