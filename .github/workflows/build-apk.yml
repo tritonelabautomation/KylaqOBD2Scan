@@ -59,7 +59,7 @@ jobs:
           echo 'Install 893:' >> /tmp/install-report.md
           adb install "$apk893" 2>&1 | tee -a /tmp/install-report.md
           stage="creating private test data"
-          adb shell "run-as $pkg sh -c 'echo preserved > files/ci_update_sentinel'" 2>&1 | tee -a /tmp/install-report.md
+          adb shell "run-as $pkg sh -c 'mkdir -p files && echo preserved > files/ci_update_sentinel'" 2>&1 | tee -a /tmp/install-report.md
           stage="installing build 896 in place"
           echo 'Install 896 as an in-place update:' >> /tmp/install-report.md
           adb install -r "$apk896" 2>&1 | tee -a /tmp/install-report.md
