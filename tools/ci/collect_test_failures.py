@@ -22,7 +22,7 @@ import xml.etree.ElementTree as ET
 
 GRADLE_ERROR = re.compile(
     r"^\s*(e: file://.*|.*error: .*|FAILURE: Build failed with an exception\.|"
-    r"> Task .* FAILED|Caused by: .*|What went wrong:.*|"
+    r"> Task .* FAILED|> (?!Task ).*|Caused by: .*|\* What went wrong:.*|What went wrong:.*|"
     r"com\.example\.[A-Za-z0-9_]+ > [A-Za-z0-9_]+ (STARTED|PASSED|FAILED|SKIPPED).*)$"
 )
 NOISE = re.compile(
@@ -84,7 +84,9 @@ def parse_gradle_log(log_path: str, limit: int = 40):
                 if TASK_LINE.match(line) and "FAILED" not in line:
                     continue
                 if GRADLE_ERROR.match(line):
-                    interesting.append(line.strip())
+                    # Avoid publishing URL query strings, which can contain temporary credentials.
+                    safe_line = re.sub(r"(https?://[^\s?]+)\?[^\s]*", r"\1?[redacted]", line.strip())
+                    interesting.append(safe_line)
     except OSError:
         return []
     # de-duplicate, keep order
