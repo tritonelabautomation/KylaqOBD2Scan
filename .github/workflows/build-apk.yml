@@ -60,6 +60,20 @@ jobs:
           adb install "$apk893" 2>&1 | tee -a /tmp/install-report.md
           stage="creating private test data"
           adb shell "run-as $pkg sh -c 'mkdir -p files && echo preserved > files/ci_update_sentinel'" 2>&1 | tee -a /tmp/install-report.md
+          stage="starting 893 app for UI inspection"
+          adb shell appops set "$pkg" REQUEST_INSTALL_PACKAGES allow
+          adb shell am start -n "$pkg/com.example.MainActivity" >> /tmp/install-report.md 2>&1
+          sleep 30
+          adb shell uiautomator dump /sdcard/ci-window.xml >/dev/null
+          adb shell cat /sdcard/ci-window.xml > /tmp/ci-window.xml
+          python3 - <<'PYUI' >> /tmp/install-report.md
+          import xml.etree.ElementTree as ET
+          root = ET.parse('/tmp/ci-window.xml').getroot()
+          print('UI labels after starting 893:')
+          for el in root.iter('node'):
+              text = el.attrib.get('text', '') or el.attrib.get('content-desc', '')
+              if text: print(text[:160])
+          PYUI
           stage="installing build 896 in place"
           echo 'Install 896 as an in-place update:' >> /tmp/install-report.md
           adb install -r "$apk896" 2>&1 | tee -a /tmp/install-report.md
