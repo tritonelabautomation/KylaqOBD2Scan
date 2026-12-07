@@ -43,6 +43,33 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Prepare emulator test
+        run: |
+          cat > /tmp/check-update.sh <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          stage="locating APKs"
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then printf "\nFailed at %s (exit %s).\n" "$stage" "$rc" >> /tmp/install-report.md; fi' EXIT
+          apk893=$(find /tmp/install-893 -type f -name '*.apk' -print -quit)
+          apk896=$(find /tmp/install-896 -type f -name '*.apk' -print -quit)
+          test -n "$apk893" && test -n "$apk896"
+          pkg=com.aistudio.obdlogger.kxmpzq
+          echo '```' >> /tmp/install-report.md
+          stage="installing build 893"
+          echo 'Install 893:' >> /tmp/install-report.md
+          adb install "$apk893" 2>&1 | tee -a /tmp/install-report.md
+          stage="creating private test data"
+          adb shell "run-as $pkg sh -c 'echo preserved > files/ci_update_sentinel'" 2>&1 | tee -a /tmp/install-report.md
+          stage="installing build 896 in place"
+          echo 'Install 896 as an in-place update:' >> /tmp/install-report.md
+          adb install -r "$apk896" 2>&1 | tee -a /tmp/install-report.md
+          stage="verifying version and private data"
+          adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=' | sed -n '1,2p' >> /tmp/install-report.md
+          data=$(adb shell run-as "$pkg" cat files/ci_update_sentinel | tr -d '\r\n')
+          echo "Test private data after update: $data" >> /tmp/install-report.md
+          test "$data" = preserved
+          echo '```' >> /tmp/install-report.md
+          SCRIPT
       - name: Install 893 and upgrade to 896 in emulator
         id: emulator
         uses: reactivecircus/android-emulator-runner@v2
@@ -51,22 +78,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: |
-            set -euo pipefail
-            apk893=$(find /tmp/install-893 -type f -name '*.apk' -print -quit)
-            apk896=$(find /tmp/install-896 -type f -name '*.apk' -print -quit)
-            pkg=com.aistudio.obdlogger.kxmpzq
-            echo '```' >> /tmp/install-report.md
-            echo 'Install 893:' >> /tmp/install-report.md
-            adb install "$apk893" 2>&1 | tee -a /tmp/install-report.md
-            echo 'Create test-only private data:' >> /tmp/install-report.md
-            adb shell run-as "$pkg" sh -c "'echo preserved > files/ci_update_sentinel'" 2>&1 | tee -a /tmp/install-report.md
-            echo 'Install 896 as an in-place update:' >> /tmp/install-report.md
-            adb install -r "$apk896" 2>&1 | tee -a /tmp/install-report.md
-            echo 'Verify version and test-only private data:' >> /tmp/install-report.md
-            adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=' | sed -n '1,2p' >> /tmp/install-report.md
-            adb shell run-as "$pkg" cat files/ci_update_sentinel 2>&1 | tee -a /tmp/install-report.md
-            echo '```' >> /tmp/install-report.md
+          script: bash /tmp/check-update.sh
       - name: Report emulator outcome
         if: always()
         env:
