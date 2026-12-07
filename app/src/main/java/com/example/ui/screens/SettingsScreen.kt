@@ -841,7 +841,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Automatically upload stack traces to GitHub Issues and Crashlytics on next app launch so fixes can be released without manual intervention.",
+                                text = "On the next app launch, attempt to upload crash logs to public GitHub Issues if configured. Delivery is not guaranteed; an issue does not automatically start a fix.",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

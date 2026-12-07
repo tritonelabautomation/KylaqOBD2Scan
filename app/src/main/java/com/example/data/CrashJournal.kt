@@ -57,7 +57,9 @@ object CrashJournal {
                 device = "${Build.MANUFACTURER} ${Build.MODEL} " +
                     "(Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})",
                 threadName = thread.name,
-                stackTrace = stack
+                stackTrace = stack,
+                buildNumber = com.example.BuildConfig.GITHUB_RUN_NUMBER,
+                gitCommit = com.example.BuildConfig.GIT_COMMIT
             )
         )
         writeStreak(context, readStreak(context) + 1)

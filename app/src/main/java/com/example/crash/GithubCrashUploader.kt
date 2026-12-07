@@ -17,9 +17,8 @@ import java.net.URL
  * issues:write on this repo. Token is injected via env CRASH_REPORT_TOKEN at build time
  * (GitHub secret + .env locally). Empty token = no GitHub push, but local file + Drive backup remain.
  *
- * Two channels:
- * 1. Create Issue via POST /repos/{repo}/issues — agent can list via `gh issue list --label crash-auto`
- * 2. Optionally dispatch repository_dispatch `crash-report` to trigger crash-ingest workflow that commits file to crashes/inbox/
+ * Creates an issue via POST /repos/{repo}/issues. This does not start an agent.
+ * Credentials in an APK can be extracted; an externally hosted ingestion service would be safer.
  *
  * All network on Dispatchers.IO, best-effort, never crashes the app.
  */
@@ -30,20 +29,14 @@ object GithubCrashUploader {
     suspend fun uploadIfConfigured(context: Context, file: File, crashText: String): Boolean = withContext(Dispatchers.IO) {
         val token = BuildConfig.CRASH_REPORT_TOKEN.trim()
         if (token.isBlank()) {
-            Log.i(TAG, "CRASH_REPORT_TOKEN blank — attempting anonymous gist fallback")
-            val gist = tryAnonymousGist(crashText)
-            if (gist != null) {
-                Log.i(TAG, "Uploaded crash to anonymous gist: $gist")
-            }
+            Log.i(TAG, "CRASH_REPORT_TOKEN blank — report remains pending")
             return@withContext false
         }
         val repo = BuildConfig.CRASH_REPORT_REPO.ifBlank { "tritonelabautomation/KylaqOBD2Scan" }
         return@withContext try {
             val issueOk = createIssue(token, repo, context, file, crashText)
-            if (issueOk) {
-                // Best-effort also dispatch workflow to commit file to crashes/inbox/
-                runCatching { dispatchCrashIngest(token, repo, file, crashText) }
-            }
+            // The issue already carries the report. Do not dispatch the legacy ingest
+            // workflow: it interpolates external crash text into scripts.
             issueOk
         } catch (e: Exception) {
             Log.e(TAG, "GitHub upload failed", e)

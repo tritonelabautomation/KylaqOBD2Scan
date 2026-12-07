@@ -1,6 +1,12 @@
 package com.example.data
 
 import com.example.bluetooth.RawLogListener
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,12 +59,16 @@ data class RawLogEntry(
  */
 class RawLogManager(
     private val logDirectory: File,
-    private val maxBufferCapacity: Int = 1000
+    private val maxBufferCapacity: Int = 1000,
+    private val snapshotScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 ) : RawLogListener {
 
     companion object {
         /** Connection-log prefix. NOT `raw_log_`, so recovery never reads it as a session. */
         const val CONN_LOG_PREFIX = "conn_log_"
+
+        /** Limit UI snapshots, not the durable per-frame file writes. */
+        const val SNAPSHOT_INTERVAL_MS = 250L
 
         /** How long connection logs are kept. Session logs are kept forever. */
         const val CONN_LOG_RETENTION_DAYS = 7L
@@ -79,6 +89,8 @@ class RawLogManager(
     val rawTextFlow: StateFlow<String> = _rawTextFlow.asStateFlow()
 
     private var entryCounter: Long = 0
+    private var pendingSnapshot: Job? = null
+    private var snapshotGeneration = 0L
     private val internalBuffer = ArrayDeque<RawLogEntry>(maxBufferCapacity + 10)
     private var currentSessionLogFile: File? = null
     private var fileWriter: FileWriter? = null
@@ -96,6 +108,7 @@ class RawLogManager(
     val currentLogFile: File? get() = currentSessionLogFile
 
     init {
+        require(maxBufferCapacity > 0)
         if (!logDirectory.exists()) {
             logDirectory.mkdirs()
         }
@@ -121,7 +134,7 @@ class RawLogManager(
             ?: timestampMonotonic.takeIf { it in 1_000_000_000_000L..(now + 86_400_000L) }
             ?: now
         val entry = RawLogEntry(
-            id = ++entryCounter,
+            id = synchronized(internalBuffer) { ++entryCounter },
             timestampUtc = timestampUtc,
             timestampFormatted = RecordTime.logStamp(eventMillis),
             timestampMonotonic = timestampMonotonic,
@@ -136,7 +149,20 @@ class RawLogManager(
                 internalBuffer.removeFirst()
             }
             internalBuffer.addLast(entry)
-            _logs.value = internalBuffer.toList()
+            // Coalesce a burst into one bounded snapshot, including the final frame even if
+            // traffic stops. Disk logging below still writes and flushes every frame.
+            if (pendingSnapshot == null) {
+                val generation = snapshotGeneration
+                pendingSnapshot = snapshotScope.launch {
+                    delay(SNAPSHOT_INTERVAL_MS)
+                    synchronized(internalBuffer) {
+                        if (generation == snapshotGeneration) {
+                            _logs.value = internalBuffer.toList()
+                            pendingSnapshot = null
+                        }
+                    }
+                }
+            }
         }
 
         // Write to file if a log is open. Flushed per line: a kill after this call keeps it.
@@ -277,6 +303,9 @@ class RawLogManager(
 
     fun clear() {
         synchronized(internalBuffer) {
+            snapshotGeneration++
+            pendingSnapshot?.cancel()
+            pendingSnapshot = null
             internalBuffer.clear()
             _logs.value = emptyList()
         }

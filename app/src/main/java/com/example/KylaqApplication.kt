@@ -12,7 +12,7 @@ import com.example.data.CrashJournal
  * Jobs:
  * 1. Install crash journal FIRST, so a crash can never again be silent (owner 2026-09-20: "Again app is crashing when I open it crashes. No app crash logs why it has crashed").
  * 2. Auto-upload pending crashes to GitHub Issues (owner 2026-09-23: "push error log automatically to GitHub some location which you have access so you can work anonymous ... without my intervention")
- *    — CrashReporter.onAppStarted() does startupCompleted + IO upload of crash_logs/ not yet marked uploaded.
+ *    — CrashReporter.onAppStarted() schedules an IO upload of crash_logs/ not yet marked uploaded.
  *    Works even without token (local + Drive backup), with token creates `crash-auto` labeled issue that
  *    Arena agent can list via `gh issue list --label crash-auto` and fix without chat upload.
  */

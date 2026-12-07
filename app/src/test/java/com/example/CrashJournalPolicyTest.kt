@@ -25,6 +25,21 @@ class CrashJournalPolicyTest {
     )
 
     @Test
+    fun crashProvenanceIsCapturedAndLegacyRecordsDoNotInventIt() {
+        val saved = CrashJournalPolicy.formatRecord(
+            "2026-12-03 11:04:05", "1.0.893", "device", "main",
+            "java.lang.OutOfMemoryError: heap", "893", "0d2e1355"
+        )
+        assertEquals("1.0.893", CrashJournalPolicy.field(saved, CrashJournalPolicy.APP_VERSION_KEY))
+        assertEquals("893", CrashJournalPolicy.field(saved, CrashJournalPolicy.BUILD_KEY))
+        assertEquals("0d2e1355", CrashJournalPolicy.field(saved, CrashJournalPolicy.COMMIT_KEY))
+        assertTrue(CrashJournalPolicy.summarize(saved)!!.startsWith("java.lang.OutOfMemoryError"))
+        val legacy = record("java.lang.Error: boom\ngit_commit: not-a-header")
+        assertNull(CrashJournalPolicy.field(legacy, CrashJournalPolicy.BUILD_KEY))
+        assertNull(CrashJournalPolicy.field(legacy, CrashJournalPolicy.COMMIT_KEY))
+    }
+
+    @Test
     fun safeModeOnlyAfterTwoConsecutiveDeadStarts() {
         assertFalse(CrashJournalPolicy.shouldEnterSafeMode(0))
         assertFalse(CrashJournalPolicy.shouldEnterSafeMode(1))

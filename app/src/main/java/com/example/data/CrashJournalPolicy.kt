@@ -17,6 +17,8 @@ object CrashJournalPolicy {
     /** Header keys of a crash record; also the parse anchors for [crashedAt]. */
     const val CRASHED_AT_KEY = "crashed_at"
     const val APP_VERSION_KEY = "app_version"
+    const val BUILD_KEY = "app_build"
+    const val COMMIT_KEY = "git_commit"
     const val DEVICE_KEY = "device"
     const val THREAD_KEY = "thread"
 
@@ -31,14 +33,24 @@ object CrashJournalPolicy {
         versionName: String,
         device: String,
         threadName: String,
-        stackTrace: String
+        stackTrace: String,
+        buildNumber: String? = null,
+        gitCommit: String? = null
     ): String = buildString {
         append(CRASHED_AT_KEY).append(": ").append(istTime).append('\n')
         append(APP_VERSION_KEY).append(": ").append(versionName).append('\n')
+        if (!buildNumber.isNullOrBlank()) append(BUILD_KEY).append(": ").append(buildNumber).append('\n')
+        if (!gitCommit.isNullOrBlank()) append(COMMIT_KEY).append(": ").append(gitCommit).append('\n')
         append(DEVICE_KEY).append(": ").append(device).append('\n')
         append(THREAD_KEY).append(": ").append(threadName).append('\n')
         append(stackTrace)
     }
+
+    /** Read provenance from the original crash, never from the later uploader build. */
+    fun field(record: String, key: String): String? = record.lineSequence()
+        .takeWhile { !it.startsWith("$THREAD_KEY:") }
+        .firstOrNull { it.startsWith("$key:") }
+        ?.substringAfter(':')?.trim()?.takeIf { it.isNotEmpty() }
 
     /** The IST stamp a record carries, or null when absent/unreadable. */
     fun crashedAt(record: String?): String? {
@@ -62,6 +74,8 @@ object CrashJournalPolicy {
         val stackLines = record.lines().filter { line ->
             !line.startsWith("$CRASHED_AT_KEY:") &&
                 !line.startsWith("$APP_VERSION_KEY:") &&
+                !line.startsWith("$BUILD_KEY:") &&
+                !line.startsWith("$COMMIT_KEY:") &&
                 !line.startsWith("$DEVICE_KEY:") &&
                 !line.startsWith("$THREAD_KEY:")
         }
