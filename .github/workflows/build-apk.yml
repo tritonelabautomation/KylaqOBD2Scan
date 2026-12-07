@@ -14,66 +14,6 @@ on:
       - "arena/*"
 
 jobs:
-  # One-off comparison of the two published build artifacts for the owner's install failure.
-  # This never publishes an APK and does not inspect any files on the owner's phone.
-  apk-compatibility-check:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[apk-compat-check]')
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: write
-    steps:
-      - name: Download prior build artifacts
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh run download 47275211060 --repo "$GITHUB_REPOSITORY" --name KylaqOBD2Scan-debug-apk --dir /tmp/apk-893
-          gh run download 47751208402 --repo "$GITHUB_REPOSITORY" --name KylaqOBD2Scan-debug-apk --dir /tmp/apk-896
-      - name: Compare APK package and public signing certificates
-        shell: bash
-        run: |
-          set -euo pipefail
-          stage="finding APKs"
-          trap 'status=$?; if [ "$status" -ne 0 ]; then { printf "### APK compatibility check failed at %s (status %s).\n\n" "$stage" "$status"; for f in /tmp/sign-893 /tmp/sign-896; do if [ -f "$f" ]; then echo "\`\`\`"; sed -n "1,20p" "$f"; echo "\`\`\`"; fi; done; } > /tmp/apk-compat-report.md; fi' EXIT
-          apk1=$(find /tmp/apk-893 -name '*.apk' -type f -print -quit)
-          apk2=$(find /tmp/apk-896 -name '*.apk' -type f -print -quit)
-          test -n "$apk1" && test -n "$apk2"
-          stage="finding Android build tools"
-          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1 | xargs dirname)
-          test -x "$tools/apksigner" && test -x "$tools/aapt"
-          stage="verifying 893 APK"
-          "$tools/apksigner" verify --verbose --print-certs "$apk1" > /tmp/sign-893 2>&1
-          stage="verifying 896 APK"
-          "$tools/apksigner" verify --verbose --print-certs "$apk2" > /tmp/sign-896 2>&1
-          stage="reading APK metadata"
-          "$tools/aapt" dump badging "$apk1" | sed -n '1p' > /tmp/package-893
-          "$tools/aapt" dump badging "$apk2" | sed -n '1p' > /tmp/package-896
-          stage="extracting certificate hashes"
-          cert1=$(grep -F 'certificate SHA-256 digest:' /tmp/sign-893 | head -1)
-          cert2=$(grep -F 'certificate SHA-256 digest:' /tmp/sign-896 | head -1)
-          test -n "$cert1" && test -n "$cert2"
-          {
-            echo '### Install compatibility: build artifacts 893 and 896'
-            echo '```'
-            cat /tmp/package-893 /tmp/package-896
-            echo "893: $cert1"
-            echo "896: $cert2"
-            if [ "$cert1" = "$cert2" ]; then echo 'First signer certificates MATCH'; else echo 'First signer certificates DIFFER'; fi
-            echo '```'
-            echo 'This compares build artifacts, not the actual APK installed on the phone.'
-          } > /tmp/apk-compat-report.md
-      - name: Report diagnostic result
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [ ! -s /tmp/apk-compat-report.md ]; then
-            echo '### Install compatibility check could not complete; build artifacts or tools were unavailable.' > /tmp/apk-compat-report.md
-          fi
-          gh pr comment 1 --repo "$GITHUB_REPOSITORY" --body-file /tmp/apk-compat-report.md
-
   # FIX (CI never ran the tests): this workflow only executed `assembleDebug`, so a whole
   # batch of failing and self-contradictory unit tests shipped unnoticed. Unit tests run as
   # their own job with their own commit status context (`ci/unit-tests`) so results are
@@ -83,7 +23,6 @@ jobs:
   # produced a signed APK and still published it to the rolling release that phones install
   # from (build 10192 shipped with broken raw-log recovery this way).
   unit-tests:
-    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[apk-compat-check]')
     runs-on: ubuntu-latest
 
     permissions:
