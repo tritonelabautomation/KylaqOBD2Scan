@@ -75,13 +75,34 @@ jobs:
               text = el.attrib.get('text', '') or el.attrib.get('content-desc', '')
               if text: print(text[:160])
           PYUI
-          stage="installing build 896 in place"
-          echo 'Install 896 as an in-place update:' >> /tmp/install-report.md
-          adb install -r "$apk896" 2>&1 | tee -a /tmp/install-report.md
-          stage="verifying version and private data"
+          stage="tapping the in-app update action"
+          coords=$(python3 - <<'PYTAP'
+          import xml.etree.ElementTree as ET, re
+          root = ET.parse('/tmp/ci-window.xml').getroot()
+          for el in root.iter('node'):
+              if el.attrib.get('text') == 'Download & install':
+                  coords = [int(n) for n in re.findall(r'\d+', el.attrib['bounds'])]
+                  print((coords[0]+coords[2])//2, (coords[1]+coords[3])//2)
+                  break
+          PYTAP
+          )
+          test -n "$coords"
+          adb shell input tap $coords
+          sleep 45
+          stage="inspecting Android installer"
+          adb shell uiautomator dump /sdcard/ci-window.xml >/dev/null
+          adb shell cat /sdcard/ci-window.xml > /tmp/ci-window.xml
+          python3 - <<'PYUI' >> /tmp/install-report.md
+          import xml.etree.ElementTree as ET
+          print('UI labels after in-app Download & install:')
+          for el in ET.parse('/tmp/ci-window.xml').getroot().iter('node'):
+              text = el.attrib.get('text', '') or el.attrib.get('content-desc', '')
+              if text: print(text[:160])
+          PYUI
+          stage="verifying app version and private data"
           adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=' | sed -n '1,2p' >> /tmp/install-report.md
           data=$(adb shell run-as "$pkg" cat files/ci_update_sentinel | tr -d '\r\n')
-          echo "Test private data after update: $data" >> /tmp/install-report.md
+          echo "Test private data: $data" >> /tmp/install-report.md
           test "$data" = preserved
           echo '```' >> /tmp/install-report.md
           SCRIPT
