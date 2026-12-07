@@ -99,8 +99,32 @@ jobs:
               text = el.attrib.get('text', '') or el.attrib.get('content-desc', '')
               if text: print(text[:160])
           PYUI
+          stage="confirming Android update"
+          coords=$(python3 - <<'PYTAP'
+          import xml.etree.ElementTree as ET, re
+          for el in ET.parse('/tmp/ci-window.xml').getroot().iter('node'):
+              if el.attrib.get('text') == 'Update':
+                  coords = [int(n) for n in re.findall(r'\d+', el.attrib['bounds'])]
+                  print((coords[0]+coords[2])//2, (coords[1]+coords[3])//2)
+                  break
+          PYTAP
+          )
+          test -n "$coords"
+          adb shell input tap $coords
+          sleep 45
+          adb shell uiautomator dump /sdcard/ci-window.xml >/dev/null
+          adb shell cat /sdcard/ci-window.xml > /tmp/ci-window.xml
+          python3 - <<'PYUI' >> /tmp/install-report.md
+          import xml.etree.ElementTree as ET
+          print('UI labels after Android update confirmation:')
+          for el in ET.parse('/tmp/ci-window.xml').getroot().iter('node'):
+              text = el.attrib.get('text', '') or el.attrib.get('content-desc', '')
+              if text: print(text[:160])
+          PYUI
           stage="verifying app version and private data"
           adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName=' | sed -n '1,2p' >> /tmp/install-report.md
+          adb shell dumpsys package "$pkg" | grep -q 'versionCode=10896 '
+
           data=$(adb shell run-as "$pkg" cat files/ci_update_sentinel | tr -d '\r\n')
           echo "Test private data: $data" >> /tmp/install-report.md
           test "$data" = preserved
