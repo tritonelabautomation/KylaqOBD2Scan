@@ -29,6 +29,7 @@ object AppDataSnapshot {
         "obd_research_prefs",   // settings + ride / coast / tank insight logs
         "fuel_log_prefs",       // fuel ledger (tank-to-tank entries)
         "bunk_nozzle_store",    // petrol bunk nozzle cutoff & overfill records
+        "trip_user_overrides",  // per-trip drive mode, AC, fuel tags & driver engine feel ratings
         "carpool_prefs",        // car-pool ledger (rides, riders, amounts, trip links)
         "expense_prefs",        // expenses
         "document_prefs",       // documents

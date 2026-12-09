@@ -170,4 +170,90 @@ class FuelBatchTripComparatorTest {
         assertTrue(result.dosageAdvice!!.contains("Dosage Notice"))
         assertTrue(result.dosageAdvice!!.contains("5 ml"))
     }
+
+    @Test
+    fun rejectsImpossible34Point7KmLFromUnloggedIntermediateRefuelGap() {
+        val tripStartMs = 1_765_200_000_000L
+        val trip = TripEntity(
+            id = "17b8210d",
+            title = "Kylaq Run 2026-12-09 15:59",
+            startTimeUtc = "2026-12-09T10:29:00Z",
+            startTimestamp = tripStartMs,
+            durationSeconds = 5529L,
+            maxSpeedKmh = 70.0
+        )
+        val summary = TripFuelSummary.Summary(
+            sampleCount = 60966,
+            fuelLiters = 2.97,
+            distanceKm = 31.4,
+            kmPerLiter = 10.57,
+            averageSpeedKmh = 20.44,
+            movingAverageSpeedKmh = 22.0,
+            maxSpeedKmh = 70.0,
+            coastSeconds = 319.0,
+            durationSeconds = 5529L,
+            idleSeconds = 185.0,
+            speedHistogram = emptyList()
+        )
+        // Two logged fills 1,388 km apart because an intermediate fill-up was skipped -> 1388 / 40 = 34.7 km/L!
+        val currentFill = FuelLogCodec.FuelEntry(
+            idMs = tripStartMs - 86_400_000L,
+            dateUtc = "2026-12-08T10:00:00Z",
+            liters = 37.5,
+            pricePerL = 115.22,
+            odometerKm = 7290.0,
+            station = "Petrol Pump",
+            grade = FuelLogCodec.GRADE_REGULAR,
+            note = ""
+        )
+        val prevFill = FuelLogCodec.FuelEntry(
+            idMs = tripStartMs - 86_400_000L * 14,
+            dateUtc = "2026-11-24T10:00:00Z",
+            liters = 40.0,
+            pricePerL = 115.22,
+            odometerKm = 6900.0, // (6900 - 5512) / 40 = 34.7 km/L impossible!
+            station = "Petrol Pump",
+            grade = FuelLogCodec.GRADE_REGULAR,
+            note = ""
+        )
+        val olderFill = FuelLogCodec.FuelEntry(
+            idMs = tripStartMs - 86_400_000L * 35,
+            dateUtc = "2026-11-03T10:00:00Z",
+            liters = 40.0,
+            pricePerL = 115.22,
+            odometerKm = 5512.0,
+            station = "Petrol Pump",
+            grade = FuelLogCodec.GRADE_REGULAR,
+            note = ""
+        )
+
+        val noHistory = FuelBatchTripComparator.compare(
+            trip = trip,
+            summary = summary,
+            samples = emptyList(),
+            fuelEntries = listOf(currentFill, prevFill, olderFill)
+        )
+        assertNull(noHistory.previousTankAvgKmL)
+        assertNull(noHistory.deltaPercent)
+        assertTrue(noHistory.summaryVerdict.contains("unlogged intermediate fill-up"))
+
+        val withHistory = FuelBatchTripComparator.compare(
+            trip = trip,
+            summary = summary,
+            samples = emptyList(),
+            fuelEntries = listOf(currentFill, prevFill, olderFill),
+            historicalSnapshots = listOf(
+                FuelBatchTripComparator.HistoricalTripSnapshot(
+                    tripId = "prev_01",
+                    startMs = prevFill.idMs + 3600_000L,
+                    distanceKm = 31.2,
+                    fuelLiters = 2.84,
+                    avgTimingDeg = 1.4,
+                    avgLtftPct = 7.8
+                )
+            )
+        )
+        assertEquals(31.2 / 2.84, withHistory.previousTankAvgKmL!!, 0.05)
+        assertTrue(kotlin.math.abs(withHistory.deltaPercent!!) < 10.0)
+    }
 }

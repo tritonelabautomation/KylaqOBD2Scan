@@ -25,7 +25,13 @@ data class TripUserOverride(
     val fuelBrand: String? = null,
     val fuelStation: String? = null,
     val fuelGrade: String? = null,
-    val fuelAdditive: String? = null
+    val fuelAdditive: String? = null,
+    /** Driver's subjective engine refinement / cabin sound rating for this trip (1..5 stars). */
+    val engineSmoothnessRating: Int? = null,
+    /** Quick driver feel tags (e.g. "Smooth Engine", "Less Cabin Sound", "3-Cyl Drone"). */
+    val engineFeelTags: List<String> = emptyList(),
+    /** Optional short driver note about engine sound, smoothness, or NVH on this trip. */
+    val engineFeelNote: String? = null
 )
 
 object TripUserOverrideStore {
@@ -59,12 +65,28 @@ object TripUserOverrideStore {
         override.fuelStation?.let { json.put("fuelStation", it) }
         override.fuelGrade?.let { json.put("fuelGrade", it) }
         override.fuelAdditive?.let { json.put("fuelAdditive", it) }
+        override.engineSmoothnessRating?.let { json.put("engineSmoothnessRating", it.coerceIn(1, 5)) }
+        if (override.engineFeelTags.isNotEmpty()) {
+            val arr = org.json.JSONArray()
+            override.engineFeelTags.forEach { if (it.isNotBlank()) arr.put(it) }
+            json.put("engineFeelTags", arr)
+        }
+        override.engineFeelNote?.takeIf { it.isNotBlank() }?.let { json.put("engineFeelNote", it) }
         return json.toString()
     }
 
     fun decode(tripId: String, raw: String): TripUserOverride {
         return try {
             val json = JSONObject(raw)
+            val tags = mutableListOf<String>()
+            json.optJSONArray("engineFeelTags")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optString(i, null)?.takeIf { it.isNotBlank() }?.let { tags += it }
+                }
+            }
+            val rating = if (json.has("engineSmoothnessRating") && !json.isNull("engineSmoothnessRating")) {
+                json.optInt("engineSmoothnessRating", 0).takeIf { it in 1..5 }
+            } else null
             TripUserOverride(
                 tripId = tripId,
                 driveMode = json.optString("driveMode", null)?.takeIf { it.isNotBlank() && it != "null" },
@@ -74,7 +96,10 @@ object TripUserOverrideStore {
                 fuelBrand = json.optString("fuelBrand", null)?.takeIf { it.isNotBlank() && it != "null" },
                 fuelStation = json.optString("fuelStation", null)?.takeIf { it.isNotBlank() && it != "null" },
                 fuelGrade = json.optString("fuelGrade", null)?.takeIf { it.isNotBlank() && it != "null" },
-                fuelAdditive = json.optString("fuelAdditive", null)?.takeIf { it.isNotBlank() && it != "null" }
+                fuelAdditive = json.optString("fuelAdditive", null)?.takeIf { it.isNotBlank() && it != "null" },
+                engineSmoothnessRating = rating,
+                engineFeelTags = tags,
+                engineFeelNote = json.optString("engineFeelNote", null)?.takeIf { it.isNotBlank() && it != "null" }
             )
         } catch (e: Exception) {
             TripUserOverride(tripId)

@@ -222,4 +222,31 @@ class AutoCutOverfillAuditorTest {
         val sameNozzleAudit = AutoCutOverfillAuditor.auditAll(emptyList(), listOf(iocl937, ioclOvershot))
         assertTrue(sameNozzleAudit.first { it.idMs == 3L }.isSuspectedOverfill)
     }
+
+    @Test
+    fun manualReceiptWithBlankObdLevelsDoesNotPoisonTankCapacityTo37Point5L() {
+        // Regression for owner screenshot 2026-12-09: logging a 37.5 L receipt when OBD pre/post
+        // levels were left blank historically defaulted start=0.0, autoCut=100.0 -> 37.5 / 1.0 = 37.5 L!
+        val syntheticZeroToHundred = RefuelBunkRecord(
+            idMs = 1_765_100_000_000L,
+            stationName = "Petrol Pump",
+            nozzleId = "Nozzle #1",
+            fuelGrade = "Regular",
+            startLevelPercent = 0.0,
+            autoCutPercent = 100.0,
+            pumpLitres = 37.5,
+            floatDeltaLitres = 50.0
+        )
+        assertFalse(syntheticZeroToHundred.hasMeasuredObdSweep)
+        assertNull(BunkNozzleStore.calibratedTankCapacityOrNull(listOf(syntheticZeroToHundred)))
+        assertEquals(
+            50.0,
+            AutoCutOverfillAuditor.recomputeCleanTankCapacityL(
+                fuelEntries = emptyList(),
+                bunkRecords = listOf(syntheticZeroToHundred),
+                defaultCapacityL = 50.0
+            ),
+            0.001
+        )
+    }
 }

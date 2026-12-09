@@ -350,10 +350,14 @@ fun ThreeWayFuelCard(
                     liters = comparison.factor2TankFloatDelta.fuelLiters,
                     kmL = comparison.factor2TankFloatDelta.economyKmL,
                     errorPct = comparison.factor2TankFloatDelta.errorPctVsMid,
-                    verdictBadge = comparison.factor2TankFloatDelta.accuracyVerdict,
+                    verdictBadge = if (comparison.factor2TankFloatDelta.lowConfidence) {
+                        "Gauge Only (Δ < 8%)"
+                    } else {
+                        comparison.factor2TankFloatDelta.accuracyVerdict
+                    },
                     badgeColor = when {
                         comparison.factor2TankFloatDelta.errorPctVsMid == null -> TextSecondaryDark
-                        comparison.factor2TankFloatDelta.lowConfidence -> WarningRed
+                        comparison.factor2TankFloatDelta.lowConfidence -> ElectricAmber
                         kotlin.math.abs(comparison.factor2TankFloatDelta.errorPctVsMid) <= 10.0 -> ElectricAmber
                         else -> WarningRed
                     },
@@ -690,20 +694,33 @@ private fun FactorRowCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = liters?.let { "${String.format(Locale.US, "%.2f", it)} L" } ?: "--",
-                        color = TextPrimaryDark,
+                        text = when {
+                            liters == null -> "--"
+                            lowConfidence -> "~${String.format(Locale.US, "%.2f", liters)} L"
+                            else -> "${String.format(Locale.US, "%.2f", liters)} L"
+                        },
+                        color = if (lowConfidence) TextSecondaryDark else TextPrimaryDark,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         softWrap = false
                     )
-                    Text("TOTAL BURN", color = TextSecondaryDark, fontSize = 8.sp, maxLines = 1)
+                    Text(
+                        text = if (lowConfidence) "FLOAT DROP" else "TOTAL BURN",
+                        color = TextSecondaryDark,
+                        fontSize = 8.sp,
+                        maxLines = 1
+                    )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = kmL?.let { "${String.format(Locale.US, "%.2f", it)} km/L" } ?: "--",
-                        color = TextPrimaryDark,
+                        text = when {
+                            lowConfidence -> "N/A (<8% Δ)"
+                            kmL != null -> "${String.format(Locale.US, "%.2f", kmL)} km/L"
+                            else -> "--"
+                        },
+                        color = if (lowConfidence) TextSecondaryDark else TextPrimaryDark,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
@@ -713,15 +730,25 @@ private fun FactorRowCard(
                     Text("ECONOMY", color = TextSecondaryDark, fontSize = 8.sp, maxLines = 1)
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    val deltaStr = errorPct?.let {
-                        val sign = if (it > 0) "+" else ""
-                        "$sign${String.format(Locale.US, "%.1f", it)}%"
-                    } ?: "--"
+                    val deltaStr = when {
+                        lowConfidence -> "Multi-Trip Only"
+                        errorPct != null -> {
+                            val sign = if (errorPct > 0) "+" else ""
+                            "$sign${String.format(Locale.US, "%.1f", errorPct)}%"
+                        }
+                        else -> "--"
+                    }
                     Text(
                         text = deltaStr,
-                        color = if (errorPct == null) TextSecondaryDark else if (kotlin.math.abs(errorPct) <= 6.0) NeonEmerald else if (kotlin.math.abs(errorPct) <= 12.0) ElectricAmber else WarningRed,
+                        color = when {
+                            lowConfidence -> ElectricAmber
+                            errorPct == null -> TextSecondaryDark
+                            kotlin.math.abs(errorPct) <= 6.0 -> NeonEmerald
+                            kotlin.math.abs(errorPct) <= 12.0 -> ElectricAmber
+                            else -> WarningRed
+                        },
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
+                        fontSize = if (lowConfidence) 10.sp else 12.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         softWrap = false
@@ -736,8 +763,8 @@ private fun FactorRowCard(
             if (lowConfidence) {
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    "⚠ Low-confidence estimate: tank-level drop too small for a precise litres figure. Prefer Factor 1 (OBD).",
-                    color = WarningRed.copy(alpha = 0.85f),
+                    "ℹ Single-trip km/L hidden below 8% (~4 L) tank drop: float step quantization (±0.20 L × 2), warm-fuel expansion in traffic, and road tilt make float km/L valid only across multi-trip / full-tank intervals. Use Factor 1 (OBD) + Factor 3 (MID) for trip efficiency.",
+                    color = ElectricAmber.copy(alpha = 0.9f),
                     fontSize = 8.sp,
                     lineHeight = 11.sp
                 )

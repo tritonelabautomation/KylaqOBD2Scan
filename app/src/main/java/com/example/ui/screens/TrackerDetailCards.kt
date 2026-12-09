@@ -159,8 +159,8 @@ fun TrackerSummaryCards(
                     Icon(Icons.Default.LocalGasStation, null, tint = TkGray, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text("%.1f l".format(summary.fuelLiters), color = TkWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text("Fuel used", color = TkGray, fontSize = 12.sp)
+                        Text("%.2f L".format(summary.fuelLiters), color = TkWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text("Fuel used (OBD)", color = TkGray, fontSize = 12.sp)
                     }
                 }
             }
@@ -174,8 +174,12 @@ fun TrackerSummaryCards(
                 Icon(Icons.Default.Payments, null, tint = TkGray, modifier = Modifier.size(12.dp))
                 Spacer(Modifier.weight(1f))
                 Text(
-                    if (summary.distanceKm > 0.5 && summary.fuelLiters > 0.01) "%.1f L/100km".format(summary.fuelLiters / summary.distanceKm * 100.0) else "-- L/100km",
-                    color = TkWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+                    if (summary.distanceKm > 0.5 && summary.fuelLiters > 0.01) {
+                        val kml = summary.kmPerLiter ?: (summary.distanceKm / summary.fuelLiters)
+                        val l100 = summary.fuelLiters / summary.distanceKm * 100.0
+                        "%.1f km/L (%.1f L/100km)".format(kml, l100)
+                    } else "-- km/L",
+                    color = TkWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold
                 )
             }
             if (summary.startFuelPercent != null && summary.endFuelPercent != null) {

@@ -522,10 +522,13 @@ class SettingsRepository(private val context: Context) {
      * calibration - the owner's 09-17 fill already implies 50.35 L from a 61.8 pt rise, so the
      * default is the spec and the calibration is the measurement.
      */
-    fun tankCapacityL(): Double = prefs.getFloat("tank_capacity_l", 50.0f).toDouble()
+    fun tankCapacityL(): Double {
+        val stored = prefs.getFloat("tank_capacity_l", 50.0f).toDouble()
+        return if (stored in 45.0..58.0) stored else 50.0
+    }
 
     fun setTankCapacityL(litres: Double) =
-        prefs.edit().putFloat("tank_capacity_l", litres.toFloat()).apply()
+        prefs.edit().putFloat("tank_capacity_l", litres.coerceIn(45.0, 58.0).toFloat()).apply()
 
     /**
      * Last tank-level stamp of the previous session: "ts|levelPct|odoKmOrNull". The other half of a

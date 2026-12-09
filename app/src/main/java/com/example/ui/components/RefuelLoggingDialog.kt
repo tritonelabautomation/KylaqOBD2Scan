@@ -217,8 +217,8 @@ fun RefuelLoggingDialog(
         }
         val pVal = price.toDoubleOrNull() ?: 0.0
         val totVal = total.toDoubleOrNull() ?: (lVal * pVal)
-        val cutVal = postLevelPct.toDoubleOrNull() ?: seedPostLevel ?: 100.0
-        val startVal = preLevelPct.toDoubleOrNull() ?: seedPreLevel ?: 0.0
+        val cutVal = if (hasExplicitLevels) (postLevelPct.toDoubleOrNull() ?: seedPostLevel ?: 100.0) else 0.0
+        val startVal = if (hasExplicitLevels) (preLevelPct.toDoubleOrNull() ?: seedPreLevel ?: 0.0) else 0.0
         val odoVal = odo.toDoubleOrNull()
         val distVal = midDistanceKm.toDoubleOrNull()
         val econVal = midEconomyKmL.toDoubleOrNull()
@@ -642,8 +642,8 @@ fun RefuelLoggingDialog(
                     )
                 }
 
-                // Live Calibration & Discrepancy Card
-                if (pumpLVal > 0.5 && deltaLvlVal > 2.0) {
+                // Live Calibration & Discrepancy Card (only when real OBD level sweep is present)
+                if (hasExplicitLevels && pumpLVal > 0.5 && deltaLvlVal > 2.0) {
                     Card(
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(containerColor = DarkSurfaceElevated),

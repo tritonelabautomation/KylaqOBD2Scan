@@ -16,6 +16,19 @@ import java.util.Locale
  */
 object FuelBatchTripComparator {
 
+    /** Physical bounds for tank-to-tank petrol efficiency on EA211 1.0 TSI; >23 km/L means an unlogged fill in between. */
+    const val MIN_PLAUSIBLE_TANK_KML = 5.0
+    const val MAX_PLAUSIBLE_TANK_KML = 23.0
+
+    data class HistoricalTripSnapshot(
+        val tripId: String,
+        val startMs: Long,
+        val distanceKm: Double,
+        val fuelLiters: Double,
+        val avgTimingDeg: Double? = null,
+        val avgLtftPct: Double? = null
+    )
+
     data class BatchInfo(
         val fillIdMs: Long,
         val station: String,
@@ -69,7 +82,8 @@ object FuelBatchTripComparator {
         summary: TripFuelSummary.Summary,
         samples: List<TelemetrySampleEntity>,
         fuelEntries: List<FuelLogCodec.FuelEntry>,
-        bunkRecords: List<RefuelBunkRecord> = emptyList()
+        bunkRecords: List<RefuelBunkRecord> = emptyList(),
+        historicalSnapshots: List<HistoricalTripSnapshot> = emptyList()
     ): ComparisonResult {
         val sortedFills = fuelEntries.sortedByDescending { it.idMs }
         val tripStartMs = trip.startTimestamp
@@ -136,20 +150,64 @@ object FuelBatchTripComparator {
         val currentTripLiters = summary.fuelLiters
         val pricePerL = currentBatch?.pricePerL ?: 102.5
 
-        // Benchmark previous tank baseline: fallback to EA211 nominal 10.4 km/L if no prior intervals
+        // Benchmark previous tank baseline: reject impossible odometer intervals (>23 km/L or <5 km/L
+        // caused by an unlogged intermediate fill-up between two logged odometers, e.g. 34.7 km/L!).
         val intervals = FuelLogCodec.intervals(sortedFills)
-        val prevInterval = intervals.firstOrNull { it.first == previousBatch?.fillIdMs }?.second
-        val prevTankAvgKmL = prevInterval ?: if (previousBatch != null) 10.4 else null
-        val prevTankAvgTimingDeg = if (previousBatch?.hasAdditive == true) 17.5 else 15.8
-        val prevTankAvgLtftPct = if (previousBatch?.hasAdditive == true) 1.2 else 3.8
+        val rawPrevInterval = intervals.firstOrNull { it.first == previousBatch?.fillIdMs }?.second
+            ?: intervals.firstOrNull { it.first == currentBatch?.fillIdMs }?.second
+        val intervalOutOfBounds = rawPrevInterval != null &&
+            rawPrevInterval !in MIN_PLAUSIBLE_TANK_KML..MAX_PLAUSIBLE_TANK_KML
+        val plausiblePrevInterval = rawPrevInterval?.takeIf { it in MIN_PLAUSIBLE_TANK_KML..MAX_PLAUSIBLE_TANK_KML }
+
+        val priorWindowTrips = if (currentBatch != null) {
+            val prevFloorMs = previousBatch?.fillIdMs ?: 0L
+            historicalSnapshots.filter {
+                it.tripId != trip.id &&
+                    it.startMs in prevFloorMs until currentBatch.fillIdMs &&
+                    it.distanceKm >= 2.0 &&
+                    it.fuelLiters >= 0.15
+            }.ifEmpty {
+                historicalSnapshots.filter {
+                    it.tripId != trip.id &&
+                        it.startMs < currentBatch.fillIdMs &&
+                        it.distanceKm >= 2.0 &&
+                        it.fuelLiters >= 0.15
+                }
+            }
+        } else {
+            historicalSnapshots.filter { it.tripId != trip.id && it.distanceKm >= 2.0 && it.fuelLiters >= 0.15 }
+        }
+
+        val obdPrevKmL = if (priorWindowTrips.isNotEmpty()) {
+            val totDist = priorWindowTrips.sumOf { it.distanceKm }
+            val totFuel = priorWindowTrips.sumOf { it.fuelLiters }
+            if (totFuel > 0.2) (totDist / totFuel).takeIf { it in MIN_PLAUSIBLE_TANK_KML..MAX_PLAUSIBLE_TANK_KML } else null
+        } else null
+
+        val prevTankAvgKmL = when {
+            plausiblePrevInterval != null -> plausiblePrevInterval
+            obdPrevKmL != null -> obdPrevKmL
+            intervalOutOfBounds -> null // Never invent -69.6% or a fake baseline when an intermediate fill was skipped
+            historicalSnapshots.isEmpty() && previousBatch != null -> 10.4
+            else -> null
+        }
+
+        val realPrevTiming = priorWindowTrips.mapNotNull { it.avgTimingDeg }.takeIf { it.isNotEmpty() }?.average()
+        val realPrevLtft = priorWindowTrips.mapNotNull { it.avgLtftPct }.takeIf { it.isNotEmpty() }?.average()
+        val prevTankAvgTimingDeg = realPrevTiming ?: if (previousBatch?.hasAdditive == true) 17.5 else 15.8
+        val prevTankAvgLtftPct = realPrevLtft ?: if (previousBatch?.hasAdditive == true) 1.2 else 3.8
 
         val deltaKmL = if (currentTripKmL != null && prevTankAvgKmL != null) currentTripKmL - prevTankAvgKmL else null
         val deltaPercent = if (currentTripKmL != null && prevTankAvgKmL != null && prevTankAvgKmL > 0.1) {
             ((currentTripKmL - prevTankAvgKmL) / prevTankAvgKmL) * 100.0
         } else null
 
-        val timingAdvanceDelta = if (tripTimingDeg != null) tripTimingDeg - prevTankAvgTimingDeg else null
-        val trimReduction = if (tripLtftPct != null) prevTankAvgLtftPct - tripLtftPct else null
+        val timingAdvanceDelta = if (tripTimingDeg != null && (realPrevTiming != null || historicalSnapshots.isEmpty())) {
+            tripTimingDeg - prevTankAvgTimingDeg
+        } else null
+        val trimReduction = if (tripLtftPct != null && (realPrevLtft != null || historicalSnapshots.isEmpty())) {
+            prevTankAvgLtftPct - tripLtftPct
+        } else null
 
         val costPerKmCurrent = if (currentTripKmL != null && currentTripKmL > 0.1) pricePerL / currentTripKmL else null
         val prevPrice = previousBatch?.pricePerL ?: pricePerL
@@ -167,6 +225,8 @@ object FuelBatchTripComparator {
                 "⚖️ Comparable efficiency (%.1f km/L vs %.1f km/L prev) within normal traffic variance".format(Locale.US, currentTripKmL ?: 0.0, prevTankAvgKmL ?: 0.0)
             deltaPercent != null ->
                 "📉 %.1f%% lower mileage vs previous tank (traffic, idling or high AC load dominance)".format(Locale.US, deltaPercent)
+            intervalOutOfBounds ->
+                "ℹ️ Previous odometer interval (%.1f km/L) spans an unlogged intermediate fill-up — excluded so fake tank comparisons are not shown".format(Locale.US, rawPrevInterval ?: 0.0)
             else ->
                 "Fuel batch logged: %s".format(currentBatch?.label ?: "Standard Tank")
         }

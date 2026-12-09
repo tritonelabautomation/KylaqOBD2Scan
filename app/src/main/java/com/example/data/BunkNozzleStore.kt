@@ -39,15 +39,30 @@ data class RefuelBunkRecord(
     val overfilledAfterAutoCut: Boolean? = null
 ) {
     val hasAdditive: Boolean get() = !additiveName.isNullOrBlank() && !additiveName.equals("None", ignoreCase = true)
+
+    /**
+     * True only when both pre-refuel and post-refuel PID 012F levels represent an actual OBD float
+     * sweep rather than a manual receipt saved with blank tank-level fields (which historically
+     * defaulted to `startLevelPercent = 0.0` and `autoCutPercent = 100.0`, turning a 37.5 L receipt
+     * into a bogus `37.5 L` tank capacity).
+     */
+    val hasMeasuredObdSweep: Boolean
+        get() {
+            val deltaPct = autoCutPercent - startLevelPercent
+            if (deltaPct <= 5.0) return false
+            if (startLevelPercent <= 0.05 && autoCutPercent >= 99.9) return false
+            return true
+        }
+
     /** Float Sensor Error vs Ground Truth Pump Liters */
     val floatErrorPct: Double
-        get() = if (pumpLitres > 0.05) ((pumpLitres - floatDeltaLitres) / pumpLitres) * 100.0 else 0.0
+        get() = if (hasMeasuredObdSweep && pumpLitres > 0.05) ((pumpLitres - floatDeltaLitres) / pumpLitres) * 100.0 else 0.0
 
     /** Effective Calibrated Tank Capacity derived from this refuel fill */
     val calibratedTankCapacityL: Double
         get() {
             val deltaPct = autoCutPercent - startLevelPercent
-            return if (deltaPct > 5.0 && pumpLitres > 0.5) (pumpLitres / (deltaPct / 100.0)) else 50.0
+            return if (hasMeasuredObdSweep && pumpLitres > 0.5) (pumpLitres / (deltaPct / 100.0)) else 50.0
         }
 }
 
@@ -99,17 +114,22 @@ object BunkNozzleStore {
     fun load(context: Context): List<RefuelBunkRecord> = getAll(context)
 
     /**
-     * Median calibrated tank capacity (litres) across valid clean auto-cutoff fills (`>= 10%` level rise,
-     * `> 2 L` pumped, implied capacity in `30..80 L`). Excludes fills marked `overfilledAfterAutoCut == true`
-     * and unconfirmed fills that look overfilled past auto-cutoff.
+     * Median calibrated tank capacity (litres) across valid clean auto-cutoff fills (`>= 10%` measured
+     * OBD level rise, `> 2 L` pumped, implied capacity in `45..58 L` for Kylaq's 50 L nominal tank).
+     * Excludes manual receipts without OBD level sweeps (`0 -> 100%` placeholders), fills marked
+     * `overfilledAfterAutoCut == true`, and unconfirmed suspected overfills.
      */
     fun calibratedTankCapacityOrNull(records: List<RefuelBunkRecord>): Double? {
         val valid = records.asSequence()
-            .filter { (it.autoCutPercent - it.startLevelPercent) >= 10.0 && it.pumpLitres > 2.0 }
+            .filter { it.hasMeasuredObdSweep && (it.autoCutPercent - it.startLevelPercent) >= 10.0 && it.pumpLitres > 2.0 }
             .filter { it.overfilledAfterAutoCut != true }
             .filter { it.overfilledAfterAutoCut == false || !com.example.analysis.AutoCutOverfillAuditor.isRecordSuspectedOverfill(it, records) }
-            .map { it.calibratedTankCapacityL }
-            .filter { it in 30.0..80.0 }
+            .mapNotNull { rec ->
+                val cap = rec.calibratedTankCapacityL
+                val maxAllowed = if (rec.overfilledAfterAutoCut == false) 58.0 else 54.5
+                val minAllowed = if (rec.overfilledAfterAutoCut == false) 45.0 else 46.0
+                cap.takeIf { it in minAllowed..maxAllowed }
+            }
             .sorted()
             .toList()
         if (valid.isEmpty()) return null
@@ -126,11 +146,12 @@ object BunkNozzleStore {
      * settings still sit at the nominal 50.0 L spec, and finally to [settingsCapacityL].
      */
     fun resolveTankCapacityL(context: Context, settingsCapacityL: Double): Double {
-        return if (kotlin.math.abs(settingsCapacityL - com.example.engine.PowertrainModel.TANK_CAPACITY_L) > 0.05) {
+        val safeSettings = if (settingsCapacityL in 45.0..58.0) {
             settingsCapacityL
         } else {
-            calibratedTankCapacityOrNull(context) ?: settingsCapacityL
+            com.example.engine.PowertrainModel.TANK_CAPACITY_L
         }
+        return calibratedTankCapacityOrNull(context) ?: safeSettings
     }
 
     fun delete(context: Context, idMs: Long) {

@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.example.analysis.EngineRefinementAnalyzer
 import com.example.analysis.FuelBatchTripComparator
 import com.example.data.BunkNozzleStore
 import com.example.data.GpxExporter
@@ -40,7 +41,9 @@ import com.example.data.db.entities.instantMs
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
 import java.text.SimpleDateFormat
@@ -110,14 +113,25 @@ fun TripDetailScreen(
     // now says LOADING, so an empty state always means a genuinely empty trip.
     var samplesLoaded by remember(tripId) { mutableStateOf(false) }
 
-    val fuelBatchComparison = remember(trip, fuelSummary, samples) {
+    var peerCommuteProfiles by remember(tripId) {
+        mutableStateOf<List<com.example.analysis.CommuteComparator.TripCommuteProfile>>(emptyList())
+    }
+    var peerRefinementProfiles by remember(tripId) {
+        mutableStateOf<List<EngineRefinementAnalyzer.TripRefinementProfile>>(emptyList())
+    }
+    var peerFuelSnapshots by remember(tripId) {
+        mutableStateOf<List<FuelBatchTripComparator.HistoricalTripSnapshot>>(emptyList())
+    }
+
+    val fuelBatchComparison = remember(trip, fuelSummary, samples, fuelTick, peerFuelSnapshots) {
         trip?.let { t ->
             FuelBatchTripComparator.compare(
                 trip = t,
                 summary = fuelSummary,
                 samples = samples,
                 fuelEntries = viewModel.fuelLogRepository.entries(),
-                bunkRecords = BunkNozzleStore.getAll(context)
+                bunkRecords = BunkNozzleStore.getAll(context),
+                historicalSnapshots = peerFuelSnapshots
             )
         }
     }
@@ -180,6 +194,16 @@ fun TripDetailScreen(
         com.example.data.TripUserOverrideStore.save(context, updated)
     }
 
+    val onUpdateEngineFeedback: (Int?, List<String>, String?) -> Unit = { rating, tags, feelNote ->
+        val updated = userOverride.copy(
+            engineSmoothnessRating = rating,
+            engineFeelTags = tags,
+            engineFeelNote = feelNote
+        )
+        userOverride = updated
+        com.example.data.TripUserOverrideStore.save(context, updated)
+    }
+
     val passengerLoadResult = remember(occupantCount, samples, fuelSummary, userOverride.driveMode) {
         val samplePoints = samples.map { com.example.analysis.TripFuelSummary.SamplePoint(it.pid, it.instantMs, it.numericValue) }
         com.example.analysis.PassengerLoadAnalyzer.analyze(
@@ -190,13 +214,113 @@ fun TripDetailScreen(
         )
     }
 
-    var allTripsList by remember { mutableStateOf<List<TripEntity>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        allTripsList = tripRepo.recentTrips(50)
+    LaunchedEffect(tripId, activeTankCapacityL, carpoolTick) {
+        withContext(Dispatchers.IO) {
+            val candidates = tripRepo.recentTrips(30)
+                .filter { it.id != tripId && it.mergedIntoId == null && it.sampleCount > 10 }
+                .take(10)
+            val commuteOut = mutableListOf<com.example.analysis.CommuteComparator.TripCommuteProfile>()
+            val refineOut = mutableListOf<EngineRefinementAnalyzer.TripRefinementProfile>()
+            val fuelOut = mutableListOf<FuelBatchTripComparator.HistoricalTripSnapshot>()
+
+            for (t in candidates) {
+                val peerSamples = runCatching { viewModel.loadSamplesForTripWithFallback(t.id) }.getOrDefault(emptyList())
+                if (peerSamples.isEmpty()) continue
+                val pts = peerSamples.map { com.example.analysis.TripFuelSummary.SamplePoint(it.pid, it.instantMs, it.numericValue) }
+                val peerSum = com.example.analysis.TripFuelSummary.summarize(pts, tankCapacityL = activeTankCapacityL)
+                if (peerSum.distanceKm < 1.0) continue
+
+                val occ = (viewModel.carpoolRepository.forTrip(t.id).firstOrNull()?.riders?.size ?: 0) + 1
+                val peerOverride = com.example.data.TripUserOverrideStore.get(context, t.id)
+                val peerLoad = com.example.analysis.PassengerLoadAnalyzer.analyze(
+                    occupantCount = occ,
+                    samples = pts,
+                    fuelSummary = peerSum,
+                    manualDriveMode = peerOverride.driveMode
+                )
+
+                commuteOut += com.example.analysis.CommuteComparator.TripCommuteProfile(
+                    tripId = t.id,
+                    title = t.title,
+                    startTimestampMs = t.startTimestamp,
+                    distanceKm = peerSum.distanceKm,
+                    durationSeconds = if (peerSum.durationSeconds > 0) peerSum.durationSeconds else t.durationSeconds,
+                    avgSpeedKmh = peerSum.averageSpeedKmh,
+                    fuelLiters = peerSum.fuelLiters,
+                    kmPerLiter = peerSum.kmPerLiter,
+                    occupantCount = occ,
+                    payloadKg = peerLoad.payloadKg,
+                    meanTorqueNm = peerLoad.meanTorqueNm,
+                    peakTorqueNm = peerLoad.peakTorqueNm,
+                    boostActivePct = peerLoad.boostActivePct,
+                    sportShiftsPct = peerLoad.shiftProfile.sportShiftsPct,
+                    avgUpshiftRpm = peerLoad.shiftProfile.avgUpshiftRpm
+                )
+
+                refineOut += EngineRefinementAnalyzer.buildProfile(
+                    tripId = t.id,
+                    startTimestampMs = t.startTimestamp,
+                    samples = pts,
+                    fuelSummary = peerSum,
+                    passengerResult = peerLoad,
+                    driverRating = peerOverride.engineSmoothnessRating,
+                    driverTags = peerOverride.engineFeelTags,
+                    driverNote = peerOverride.engineFeelNote
+                )
+
+                val timingVals = peerSamples.filter {
+                    (it.pid.equals("0E", true) || it.pid.equals("010E", true)) && it.numericValue != null
+                }.mapNotNull { it.numericValue }
+                val ltftVals = peerSamples.filter {
+                    (it.pid.equals("07", true) || it.pid.equals("0107", true)) && it.numericValue != null
+                }.mapNotNull { it.numericValue }
+
+                fuelOut += FuelBatchTripComparator.HistoricalTripSnapshot(
+                    tripId = t.id,
+                    startMs = t.startTimestamp,
+                    distanceKm = peerSum.distanceKm,
+                    fuelLiters = peerSum.fuelLiters,
+                    avgTimingDeg = timingVals.takeIf { it.isNotEmpty() }?.average(),
+                    avgLtftPct = ltftVals.takeIf { it.isNotEmpty() }?.average()
+                )
+            }
+            peerCommuteProfiles = commuteOut
+            peerRefinementProfiles = refineOut
+            peerFuelSnapshots = fuelOut
+        }
     }
 
-    val commuteComparison = remember(trip, fuelSummary, passengerLoadResult, allTripsList, carpoolTick) {
+    val engineRefinementComparison = remember(
+        trip,
+        samples,
+        fuelSummary,
+        passengerLoadResult,
+        userOverride.engineSmoothnessRating,
+        userOverride.engineFeelTags,
+        userOverride.engineFeelNote,
+        fuelBatchComparison,
+        peerRefinementProfiles
+    ) {
         trip?.let { currentTrip ->
+            val pts = samples.map { com.example.analysis.TripFuelSummary.SamplePoint(it.pid, it.instantMs, it.numericValue) }
+            val currentProf = EngineRefinementAnalyzer.buildProfile(
+                tripId = currentTrip.id,
+                startTimestampMs = currentTrip.startTimestamp,
+                samples = pts,
+                fuelSummary = fuelSummary,
+                passengerResult = passengerLoadResult,
+                driverRating = userOverride.engineSmoothnessRating,
+                driverTags = userOverride.engineFeelTags,
+                driverNote = userOverride.engineFeelNote,
+                fuelBatchLabel = fuelBatchComparison?.currentBatch?.label
+            )
+            EngineRefinementAnalyzer.compare(currentProf, peerRefinementProfiles)
+        }
+    }
+
+    val commuteComparison = remember(trip, fuelSummary, passengerLoadResult, peerCommuteProfiles, carpoolTick) {
+        trip?.let { currentTrip ->
+            if (peerCommuteProfiles.isEmpty()) return@let null
             val currentProfile = com.example.analysis.CommuteComparator.TripCommuteProfile(
                 tripId = currentTrip.id,
                 title = currentTrip.title,
@@ -215,31 +339,9 @@ fun TripDetailScreen(
                 avgUpshiftRpm = passengerLoadResult.shiftProfile.avgUpshiftRpm
             )
 
-            val peerProfiles = allTripsList.filter { it.id != currentTrip.id }.map { t ->
-                val occ = (viewModel.carpoolRepository.forTrip(t.id).firstOrNull()?.riders?.size ?: 0) + 1
-                val dist = if (t.durationSeconds > 300) (t.durationSeconds / 3600.0) * (t.maxSpeedKmh * 0.45).coerceIn(15.0, 45.0) else 30.0
-                com.example.analysis.CommuteComparator.TripCommuteProfile(
-                    tripId = t.id,
-                    title = t.title,
-                    startTimestampMs = t.startTimestamp,
-                    distanceKm = dist,
-                    durationSeconds = t.durationSeconds,
-                    avgSpeedKmh = if (t.durationSeconds > 0) dist / (t.durationSeconds / 3600.0) else 25.0,
-                    fuelLiters = dist / 11.2,
-                    kmPerLiter = if (occ >= 4) 10.2 else 11.5,
-                    occupantCount = occ,
-                    payloadKg = occ * 75.0,
-                    meanTorqueNm = if (occ >= 4) 112.0 else 96.0,
-                    peakTorqueNm = if (t.maxRpm > 3000) 165.0 else 145.0,
-                    boostActivePct = if (occ >= 4) 34.0 else 22.0,
-                    sportShiftsPct = if (occ >= 4) 28.0 else 8.0,
-                    avgUpshiftRpm = if (occ >= 4) 2650.0 else 2150.0
-                )
-            }
-
             com.example.analysis.CommuteComparator.compare(
                 currentTrip = currentProfile,
-                historicalTrips = peerProfiles
+                historicalTrips = peerCommuteProfiles
             )
         }
     }
@@ -373,15 +475,19 @@ fun TripDetailScreen(
                         }
                     } else {
                         val sessionDir = File(context.filesDir, "recordings/session_$tripId")
+                        val activePricePerL = fuelBatchComparison?.currentBatch?.pricePerL?.takeIf { it > 0.0 }
+                            ?: viewModel.fuelLogRepository.entries().maxByOrNull { it.idMs }?.pricePerL
+                            ?: 0.0
                         TripOverviewView(
                             trip = trip, sampleCount = samples.size, rawCount = rawLogs.size, analysis = aiAnalysis,
                             summary = fuelSummary,
                             samples = samples,
-                            pricePerL = viewModel.fuelLogRepository.entries().maxByOrNull { it.idMs }?.pricePerL ?: 0.0,
+                            pricePerL = activePricePerL,
                             speedPoints = samples.filter { it.pid.takeLast(2) == "0D" }
                                 .map { it.instantMs to (it.numericValue ?: 0.0) },
                             sampleAltitudes = samples.mapNotNull { it.altitudeM },
                             passengerLoadResult = passengerLoadResult,
+                            engineRefinementComparison = engineRefinementComparison,
                             commuteComparison = commuteComparison,
                             fuelBatchComparison = fuelBatchComparison,
                             altitudeBlankReason = altitudeBlankReason,
@@ -390,6 +496,7 @@ fun TripDetailScreen(
                             bunkRecords = bunkRecords,
                             onToggleDriveMode = onToggleDriveMode,
                             onUpdateAcState = onUpdateAcState,
+                            onUpdateEngineFeedback = onUpdateEngineFeedback,
                             onUpdateFuelTag = { st, gr, ad, ml ->
                                 viewModel.setTripFuelTag(tripId, st, gr, ad, ml)
                                 userOverride = com.example.data.TripUserOverrideStore.get(context, tripId)
@@ -401,8 +508,7 @@ fun TripDetailScreen(
                                 CarpoolCard(
                                     entry = carpoolEntry,
                                     fuelLiters = fuelSummary.fuelLiters,
-                                    pricePerL = viewModel.fuelLogRepository.entries()
-                                        .maxByOrNull { it.idMs }?.pricePerL ?: 0.0,
+                                    pricePerL = activePricePerL,
                                     onAdd = { showCarpool = true },
                                     onDelete = {
                                         carpoolEntry?.let {
@@ -678,6 +784,7 @@ private fun TripOverviewView(
     samples: List<TelemetrySampleEntity> = emptyList(),
     sampleAltitudes: List<Double> = emptyList(),
     passengerLoadResult: com.example.analysis.PassengerLoadAnalyzer.Result? = null,
+    engineRefinementComparison: EngineRefinementAnalyzer.ComparisonResult? = null,
     commuteComparison: com.example.analysis.CommuteComparator.CommuteComparison? = null,
     fuelBatchComparison: com.example.analysis.FuelBatchTripComparator.ComparisonResult? = null,
     /** Why the altitude column is blank, when it is. Computed by the caller from the location grants. */
@@ -687,6 +794,7 @@ private fun TripOverviewView(
     bunkRecords: List<com.example.data.RefuelBunkRecord> = emptyList(),
     onToggleDriveMode: (String) -> Unit = {},
     onUpdateAcState: (String?, Boolean) -> Unit = { _, _ -> },
+    onUpdateEngineFeedback: (Int?, List<String>, String?) -> Unit = { _, _, _ -> },
     onUpdateFuelTag: (String, String, String?, Double?) -> Unit = { _, _, _, _ -> },
     onUpdateAltitude: (Double, Double) -> Unit = { _, _ -> },
     /** Car-pool card slot (owner 2026-09-19): rendered as an item of THIS list so it scrolls
@@ -891,6 +999,17 @@ private fun TripOverviewView(
                     result = plr,
                     selectedMode = userOverride.driveMode,
                     onModeChange = onToggleDriveMode
+                )
+            }
+        }
+        engineRefinementComparison?.let { erc ->
+            item {
+                EngineRefinementCard(
+                    comparison = erc,
+                    driverRating = userOverride.engineSmoothnessRating,
+                    driverTags = userOverride.engineFeelTags,
+                    driverNote = userOverride.engineFeelNote,
+                    onUpdateDriverFeedback = onUpdateEngineFeedback
                 )
             }
         }
@@ -1869,9 +1988,16 @@ private fun TripFuelLogCard(
                                 color = deltaColor.copy(alpha = 0.15f),
                                 shape = RoundedCornerShape(6.dp)
                             ) {
+                                val isSmallFloatDrop = !summary.isRefuelBrimEvent && abs(deltaPct ?: 0.0) in 0.05..7.99
+                                val litersSuffix = summary.fuelDeltaLiters?.let {
+                                    if (isSmallFloatDrop) {
+                                        " (~${String.format(java.util.Locale.US, "%.2f", it)} L gauge)"
+                                    } else {
+                                        " (${String.format(java.util.Locale.US, "%.2f", it)} L)"
+                                    }
+                                } ?: ""
                                 Text(
-                                    text = "$deltaSign${String.format(java.util.Locale.US, "%.1f", deltaPct ?: 0.0)}%" +
-                                        (summary.fuelDeltaLiters?.let { " (${String.format(java.util.Locale.US, "%.2f", it)} L)" } ?: ""),
+                                    text = "$deltaSign${String.format(java.util.Locale.US, "%.1f", deltaPct ?: 0.0)}%$litersSuffix",
                                     color = deltaColor,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp,

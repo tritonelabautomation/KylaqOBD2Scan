@@ -163,10 +163,11 @@ object AutoCutOverfillAuditor {
         if (record.overfilledAfterAutoCut == true) return true
         if (record.overfilledAfterAutoCut == false) return false
         val others = allRecords.filterNot { it.idMs == record.idMs }
+        val hasSweep = record.hasMeasuredObdSweep
         return assessDraft(
             pumpLitres = record.pumpLitres,
-            startLevelPct = record.startLevelPercent,
-            postLevelPct = record.autoCutPercent,
+            startLevelPct = if (hasSweep) record.startLevelPercent else null,
+            postLevelPct = if (hasSweep) record.autoCutPercent else null,
             stationName = record.stationName,
             nozzleId = record.nozzleId,
             partial = false,
@@ -222,12 +223,12 @@ object AutoCutOverfillAuditor {
             val partial = e?.partial ?: false
             val overfilled = e?.overfilledAfterAutoCut ?: b?.overfilledAfterAutoCut
 
-            val rawStart = b?.startLevelPercent ?: ev?.levelBeforePct
-            val rawPost = b?.autoCutPercent ?: ev?.levelAfterPct
-            // Guard against placeholder default (start=0.0, post=100.0) when user left OBD fields blank on a small fill
+            val rawStart = if (b != null && b.hasMeasuredObdSweep) b.startLevelPercent else ev?.levelBeforePct
+            val rawPost = if (b != null && b.hasMeasuredObdSweep) b.autoCutPercent else ev?.levelAfterPct
+            // Guard against placeholder default (start=0.0, post=100.0) when user left OBD fields blank on a manual receipt
             val hasValidLevels = rawStart != null && rawPost != null &&
                 rawPost > rawStart &&
-                !(rawStart == 0.0 && rawPost == 100.0 && abs(pumpL - baselineTankL) > 8.0)
+                !(rawStart <= 0.05 && rawPost >= 99.9)
 
             val startPct = if (hasValidLevels) rawStart else null
             val postPct = if (hasValidLevels) rawPost else null
@@ -291,10 +292,13 @@ object AutoCutOverfillAuditor {
             if (item.overfilledAfterAutoCut == null && item.isSuspectedOverfill) return@mapNotNull null
             val start = item.startLevelPct ?: return@mapNotNull null
             val post = item.postLevelPct ?: return@mapNotNull null
+            if (start <= 0.05 && post >= 99.9) return@mapNotNull null
             val rise = post - start
             if (rise < 10.0) return@mapNotNull null
             val implied = item.pumpLitres / (rise / 100.0)
-            implied.takeIf { it in 30.0..80.0 }
+            val minAllowed = if (item.overfilledAfterAutoCut == false) 45.0 else 46.0
+            val maxAllowed = if (item.overfilledAfterAutoCut == false) 58.0 else 54.5
+            implied.takeIf { it in minAllowed..maxAllowed }
         }
         return medianOrNull(cleanImplied) ?: defaultCapacityL
     }
@@ -311,8 +315,8 @@ object AutoCutOverfillAuditor {
         val confirmedCaps = bunkRecords.mapNotNull { rec ->
             val flag = entryFlagById[rec.idMs] ?: rec.overfilledAfterAutoCut
             val rise = rec.autoCutPercent - rec.startLevelPercent
-            if (flag == false && rise >= 10.0 && rec.pumpLitres > 2.0) {
-                (rec.pumpLitres / (rise / 100.0)).takeIf { it in 30.0..80.0 }
+            if (flag == false && rec.hasMeasuredObdSweep && rise >= 10.0 && rec.pumpLitres > 2.0) {
+                (rec.pumpLitres / (rise / 100.0)).takeIf { it in 45.0..58.0 }
             } else null
         }
         medianOrNull(confirmedCaps)?.let { return it }
@@ -320,12 +324,12 @@ object AutoCutOverfillAuditor {
         // 2. Fallback: unconfirmed fills whose excess vs nominal tank is within normal auto-cut tolerance.
         val plausibleUnconfirmed = bunkRecords.mapNotNull { rec ->
             val flag = entryFlagById[rec.idMs] ?: rec.overfilledAfterAutoCut
-            if (flag == true) return@mapNotNull null
+            if (flag == true || !rec.hasMeasuredObdSweep) return@mapNotNull null
             val rise = rec.autoCutPercent - rec.startLevelPercent
             if (rise < 10.0 || rec.pumpLitres <= 2.0) return@mapNotNull null
             val expectedNominal = (rise / 100.0) * nominalTankL
             if (rec.pumpLitres - expectedNominal >= EXCESS_OVER_FLOAT_THRESHOLD_L) return@mapNotNull null
-            (rec.pumpLitres / (rise / 100.0)).takeIf { it in 35.0..60.0 }
+            (rec.pumpLitres / (rise / 100.0)).takeIf { it in 46.0..54.5 }
         }
         medianOrNull(plausibleUnconfirmed)?.let { return it }
 
@@ -334,9 +338,10 @@ object AutoCutOverfillAuditor {
             val pump = ev.calibratedPumpL ?: return@mapNotNull null
             val rise = ev.levelAfterPct - ev.levelBeforePct
             if (rise < 10.0 || pump <= 2.0) return@mapNotNull null
+            if (ev.levelBeforePct <= 0.05 && ev.levelAfterPct >= 99.9) return@mapNotNull null
             val expectedNominal = (rise / 100.0) * nominalTankL
             if (pump - expectedNominal >= EXCESS_OVER_FLOAT_THRESHOLD_L) return@mapNotNull null
-            (pump / (rise / 100.0)).takeIf { it in 35.0..60.0 }
+            (pump / (rise / 100.0)).takeIf { it in 46.0..54.5 }
         }
         return medianOrNull(eventCaps) ?: nominalTankL
     }

@@ -154,7 +154,9 @@ fun FuelBatchComparisonCard(
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = String.format(Locale.US, "Prev Tank: %.1f km/L", comparison.previousTankAvgKmL ?: 10.4),
+                                        text = comparison.previousTankAvgKmL?.let {
+                                            String.format(Locale.US, "Prev Tank: %.1f km/L", it)
+                                        } ?: "Prev Tank: N/A (fill gap)",
                                         color = TextSecondaryDark,
                                         fontSize = 11.sp
                                     )
@@ -183,7 +185,9 @@ fun FuelBatchComparisonCard(
                                 Column {
                                     Text("Ignition Advance (010E)", color = TextSecondaryDark, fontSize = 11.sp)
                                     Text(
-                                        text = String.format(Locale.US, "%.1f° BTDC", comparison.currentTripTimingDeg ?: 18.2),
+                                        text = comparison.currentTripTimingDeg?.let {
+                                            String.format(Locale.US, "%.1f° BTDC", it)
+                                        } ?: "—",
                                         fontWeight = FontWeight.Bold,
                                         color = CyberCyan,
                                         fontSize = 13.sp,
@@ -201,15 +205,23 @@ fun FuelBatchComparisonCard(
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text("Fuel Trim LTFT (0107)", color = TextSecondaryDark, fontSize = 11.sp)
                                     Text(
-                                        text = String.format(Locale.US, "%s%.1f%%", if ((comparison.currentTripLtftPct ?: 0.0) >= 0) "+" else "", comparison.currentTripLtftPct ?: 1.2),
+                                        text = comparison.currentTripLtftPct?.let {
+                                            String.format(Locale.US, "%s%.1f%%", if (it >= 0) "+" else "", it)
+                                        } ?: "—",
                                         fontWeight = FontWeight.Bold,
                                         color = ElectricAmber,
                                         fontSize = 13.sp,
                                         fontFamily = FontFamily.Monospace
                                     )
                                     comparison.trimReductionPct?.let {
+                                        val absShift = kotlin.math.abs(it)
+                                        val label = if (it >= 0.0) {
+                                            String.format(Locale.US, "-%.1f%% trim shift", absShift)
+                                        } else {
+                                            String.format(Locale.US, "+%.1f%% trim shift", absShift)
+                                        }
                                         Text(
-                                            text = String.format(Locale.US, "%s%.1f%% trim shift", if (it > 0) "-" else "+", it),
+                                            text = label,
                                             color = if (it > 0) NeonEmerald else TextSecondaryDark,
                                             fontSize = 10.5.sp
                                         )
@@ -228,7 +240,9 @@ fun FuelBatchComparisonCard(
                                 Column {
                                     Text("Running Cost per KM", color = TextSecondaryDark, fontSize = 11.sp)
                                     Text(
-                                        text = String.format(Locale.US, "₹%.2f / km", comparison.costPerKmCurrent ?: 9.85),
+                                        text = comparison.costPerKmCurrent?.let {
+                                            String.format(Locale.US, "₹%.2f / km", it)
+                                        } ?: "—",
                                         fontWeight = FontWeight.Bold,
                                         color = TextPrimaryDark,
                                         fontSize = 13.sp,
@@ -238,7 +252,9 @@ fun FuelBatchComparisonCard(
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text("Prev Tank Cost", color = TextSecondaryDark, fontSize = 11.sp)
                                     Text(
-                                        text = String.format(Locale.US, "₹%.2f / km", comparison.costPerKmPrevious ?: 10.35),
+                                        text = comparison.costPerKmPrevious?.let {
+                                            String.format(Locale.US, "₹%.2f / km", it)
+                                        } ?: "—",
                                         color = TextSecondaryDark,
                                         fontSize = 12.sp,
                                         fontFamily = FontFamily.Monospace
