@@ -90,12 +90,19 @@ fun ThreeWayFuelCard(
         }
     }
 
-    val comparison = remember(fuelSummary, midData) {
-        // Use the user's calibrated tank capacity (re-derived from pump-litre calibrations, 50 L default)
+    val activeTankL = remember(context, fuelSummary, midData) {
+        com.example.data.BunkNozzleStore.resolveTankCapacityL(
+            context,
+            com.example.di.AppContainer.settingsRepository.tankCapacityL()
+        )
+    }
+    val isCalibratedTank = kotlin.math.abs(activeTankL - com.example.engine.PowertrainModel.TANK_CAPACITY_L) > 0.05
+
+    val comparison = remember(fuelSummary, midData, activeTankL) {
+        // Use the user's calibrated tank capacity (re-derived from pump-litre calibrations, 50.0 L default)
         // instead of a hardcoded constant, so the tank-factor litres estimate matches the real tank.
-        val tankL = com.example.di.AppContainer.settingsRepository.tankCapacityL()
         midData?.takeIf { it.avgFuelEconomyKmL > 0.1 }
-            ?.let { ThreeWayFuelComparator.compare(tripId, fuelSummary, it, tankCapacityL = tankL) }
+            ?.let { ThreeWayFuelComparator.compare(tripId, fuelSummary, it, tankCapacityL = activeTankL) }
     }
 
     Card(
@@ -334,12 +341,22 @@ fun ThreeWayFuelCard(
                 // Factor 2 Card
                 FactorRowCard(
                     factorLabel = "FACTOR 2 · TANK FLOAT LEVEL DELTA",
-                    methodSubtitle = "Potentiometer Float % Drop (PID 012F)",
+                    methodSubtitle = String.format(
+                        Locale.US,
+                        "Potentiometer Float %% Drop (PID 012F · %.1f L %s)",
+                        activeTankL,
+                        if (isCalibratedTank) "calibrated" else "nominal"
+                    ),
                     liters = comparison.factor2TankFloatDelta.fuelLiters,
                     kmL = comparison.factor2TankFloatDelta.economyKmL,
                     errorPct = comparison.factor2TankFloatDelta.errorPctVsMid,
                     verdictBadge = comparison.factor2TankFloatDelta.accuracyVerdict,
-                    badgeColor = if (comparison.factor2TankFloatDelta.errorPctVsMid == null) TextSecondaryDark else if (kotlin.math.abs(comparison.factor2TankFloatDelta.errorPctVsMid) <= 10.0) ElectricAmber else WarningRed,
+                    badgeColor = when {
+                        comparison.factor2TankFloatDelta.errorPctVsMid == null -> TextSecondaryDark
+                        comparison.factor2TankFloatDelta.lowConfidence -> WarningRed
+                        kotlin.math.abs(comparison.factor2TankFloatDelta.errorPctVsMid) <= 10.0 -> ElectricAmber
+                        else -> WarningRed
+                    },
                     explanation = comparison.factor2TankFloatDelta.explanation,
                     lowConfidence = comparison.factor2TankFloatDelta.lowConfidence
                 )
@@ -353,7 +370,7 @@ fun ThreeWayFuelCard(
                     liters = comparison.factor3ClusterMid.fuelLiters,
                     kmL = comparison.factor3ClusterMid.economyKmL,
                     errorPct = 0.0,
-                    verdictBadge = "Ground Truth Baseline",
+                    verdictBadge = comparison.factor3ClusterMid.accuracyVerdict,
                     badgeColor = CyberCyan,
                     explanation = comparison.factor3ClusterMid.explanation
                 )

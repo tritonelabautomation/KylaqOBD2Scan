@@ -92,10 +92,15 @@ fun TripDetailScreen(
             bgLocationState, trip?.startTimestamp
         )
 
+    val activeTankCapacityL = remember(context, fuelTick) {
+        BunkNozzleStore.resolveTankCapacityL(context, viewModel.tankCapacityL())
+    }
+
     // "Log fuel" for this trip: fuel rate integrated over the stored samples.
-    val fuelSummary = remember(samples) {
+    val fuelSummary = remember(samples, activeTankCapacityL) {
         com.example.analysis.TripFuelSummary.summarize(
-            samples.map { com.example.analysis.TripFuelSummary.SamplePoint(it.pid, it.instantMs, it.numericValue) }
+            samples.map { com.example.analysis.TripFuelSummary.SamplePoint(it.pid, it.instantMs, it.numericValue) },
+            tankCapacityL = activeTankCapacityL
         )
     }
 

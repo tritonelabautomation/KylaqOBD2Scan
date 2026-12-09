@@ -155,7 +155,7 @@ object ThreeWayFuelComparator {
             f2LowConfidence -> "Low Confidence (Small Δ%)" to
                 String.format(
                     Locale.US,
-                    "Only %.1f%% tank-level drop (~%.2f L on a %.0f L tank) was measured. The float's %.2f%% step resolution (±%.2f L) makes this litres estimate imprecise at low consumption; trust Factor 1 (OBD) for short legs.",
+                    "Only %.1f%% tank-level drop (~%.2f L on a %.1f L tank) was measured. The float's %.2f%% step resolution (±%.2f L) makes this litres estimate imprecise at low consumption; trust Factor 1 (OBD) for short legs.",
                     deltaPct, (deltaPct / 100.0) * tankCapacityL, tankCapacityL, floatStepPct, floatStepL
                 )
             abs(f2ErrorPct) <= 8.0 -> "Good Float Tracking" to
@@ -163,13 +163,13 @@ object ThreeWayFuelComparator {
             abs(f2ErrorPct) <= 20.0 -> "Coarse Float Quantization" to
                 String.format(
                     Locale.US,
-                    "Tank float has %.2f%% step resolution (±%.2f L on a %.0f L tank) and is susceptible to road incline and cornering slosh.",
+                    "Tank float has %.2f%% step resolution (±%.2f L on a %.1f L tank) and is susceptible to road incline and cornering slosh.",
                     floatStepPct, floatStepL, tankCapacityL
                 )
             else -> "Float Slosh / Gradient Inaccuracy" to
                 String.format(
                     Locale.US,
-                    "Tank float has %.2f%% step resolution (±%.2f L on a %.0f L tank) and is susceptible to road incline tilt and cornering slosh over short trips.",
+                    "Tank float has %.2f%% step resolution (±%.2f L on a %.1f L tank) and is susceptible to road incline tilt and cornering slosh over short trips.",
                     floatStepPct, floatStepL, tankCapacityL
                 )
         }
@@ -189,7 +189,12 @@ object ThreeWayFuelComparator {
 
         // ── Synthesis & Convergence Analysis ─────────────────────────────────────────
         val f1AbsError = f1ErrorPct?.let { abs(it) } ?: Double.MAX_VALUE
-        val f2AbsError = f2ErrorPct?.let { abs(it) } ?: Double.MAX_VALUE
+        // A low-confidence small-drop float delta (<8%) must not outrank valid OBD fuel integration.
+        val f2AbsError = if (f2LowConfidence && f1ErrorPct != null) {
+            Double.MAX_VALUE
+        } else {
+            f2ErrorPct?.let { abs(it) } ?: Double.MAX_VALUE
+        }
         val closestFactor = if (f1AbsError <= f2AbsError) 1 else 2
 
         val calibrationRatio = if (f1Liters > 0.01 && f3Liters > 0.01) f1Liters / f3Liters else null
@@ -205,7 +210,9 @@ object ThreeWayFuelComparator {
                 append(String.format(Locale.US, "MID recorded %.1f km/L over %.1f km. ", f3KmL, midData.distanceKm))
             }
 
-            if (f2ErrorPct != null && abs(f2ErrorPct) > 12.0) {
+            if (f2LowConfidence && deltaPct != null) {
+                append(String.format(Locale.US, "Tank Float Delta (Factor 2) measured only a %.1f%% drop on a %.1f L tank, which is too small for reliable float-level volume math; rely on Factor 1 (OBD) here.", deltaPct, tankCapacityL))
+            } else if (f2ErrorPct != null && abs(f2ErrorPct) > 12.0) {
                 append("Tank Float Delta (Factor 2) exhibits coarse potentiometer quantization and should be used only for multi-hundred km brim-to-brim tracking.")
             } else {
                 append("Dynamic injector mass flow provides the highest continuous fidelity.")

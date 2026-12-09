@@ -90,6 +90,38 @@ object BunkNozzleStore {
 
     fun load(context: Context): List<RefuelBunkRecord> = getAll(context)
 
+    /**
+     * Median calibrated tank capacity (litres) across valid refuel fills (`>= 10%` level rise,
+     * `> 2 L` pumped, implied capacity in `30..80 L`). Returns `null` when no qualifying fill exists.
+     */
+    fun calibratedTankCapacityOrNull(records: List<RefuelBunkRecord>): Double? {
+        val valid = records.asSequence()
+            .filter { (it.autoCutPercent - it.startLevelPercent) >= 10.0 && it.pumpLitres > 2.0 }
+            .map { it.calibratedTankCapacityL }
+            .filter { it in 30.0..80.0 }
+            .sorted()
+            .toList()
+        if (valid.isEmpty()) return null
+        val mid = valid.size / 2
+        return if (valid.size % 2 == 1) valid[mid] else (valid[mid - 1] + valid[mid]) / 2.0
+    }
+
+    fun calibratedTankCapacityOrNull(context: Context): Double? =
+        calibratedTankCapacityOrNull(getAll(context))
+
+    /**
+     * Resolves the active calibrated tank capacity: prefers an explicit calibration stored in
+     * [SettingsRepository.tankCapacityL], falling back to [BunkNozzleStore] refuel calibrations when
+     * settings still sit at the nominal 50.0 L spec, and finally to [settingsCapacityL].
+     */
+    fun resolveTankCapacityL(context: Context, settingsCapacityL: Double): Double {
+        return if (kotlin.math.abs(settingsCapacityL - com.example.engine.PowertrainModel.TANK_CAPACITY_L) > 0.05) {
+            settingsCapacityL
+        } else {
+            calibratedTankCapacityOrNull(context) ?: settingsCapacityL
+        }
+    }
+
     fun delete(context: Context, idMs: Long) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val updated = getAll(context).filterNot { it.idMs == idMs }

@@ -50,6 +50,7 @@ fun FuelCostsScreen(
     viewModel: MainViewModel,
     onBack: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val repo = viewModel.fuelLogRepository
     var refresh by remember { mutableStateOf(0) }
     val entries = remember(refresh) { repo.entries() }
@@ -77,7 +78,7 @@ fun FuelCostsScreen(
         if (ddTab == 2) longTerm = viewModel.longTermStats()
         odoNow = viewModel.currentOdoKm()
         levelNow = viewModel.currentLevelPct()
-        capacityL = viewModel.tankCapacityL()
+        capacityL = BunkNozzleStore.resolveTankCapacityL(context, viewModel.tankCapacityL())
     }
     // SINCE START is live: while that tab is open the tiles re-read the in-RAM session rows.
     LaunchedEffect(ddTab) {
@@ -428,6 +429,9 @@ fun FuelCostsScreen(
                         additiveCost = record.additiveCost
                     )
                 )
+                BunkNozzleStore.calibratedTankCapacityOrNull(context)?.let { calibratedL ->
+                    viewModel.settingsRepository.setTankCapacityL(calibratedL)
+                }
                 viewModel.calibrateAfterFuelEntry(record.pumpLitres, record.odometerKm, false)
                 viewModel.triggerImmediateBackup()
                 if (record.fuelGrade != FuelLogCodec.GRADE_UNKNOWN) {
