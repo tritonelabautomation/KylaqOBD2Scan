@@ -16,14 +16,23 @@ import kotlin.math.abs
  *
  *  2. **Factor 2 (Tank Float Level Delta PID 012F %)**:
  *     Fuel tank float level percentage drop ($\Delta \text{Level} = \text{Start \%} - \text{End \%}$)
- *     multiplied by official 45.0 L tank capacity. Subject to float potentiometer step quantization (~0.39%
- *     resolution = ±0.18 L), fuel slosh, vehicle tilt, and thermal expansion.
+ *     multiplied by the nominal 50.0 L Kylaq tank capacity. The capacity is re-derived from your
+ *     pump-litre calibrations (see [com.example.data.SettingsRepository.tankCapacityL]) when available.
+ *     Subject to float potentiometer step quantization (~0.39% resolution ≈ ±0.20 L on a 50 L tank),
+ *     fuel slosh, vehicle tilt, and thermal expansion.
  *
  *  3. **Factor 3 (Vehicle Instrument Cluster MID "Since Start")**:
  *     Ground-truth cluster readout calculated by the Bosch/Continental ECU from injector pulse
  *     durations with factory display damping and calibration bias.
  */
 object ThreeWayFuelComparator {
+
+    /**
+     * Below this tank-level drop (%) the float-delta litres estimate is imprecise: the absolute
+     * volume is small (e.g. ~2 L on a 50 L tank) while the float step is ~0.39%, so relative error
+     * explodes. The factor is then flagged low-confidence rather than shown as a competing truth.
+     */
+    private const val LOW_CONFIDENCE_DELTA_PCT = 8.0
 
     data class FactorResult(
         val name: String,
@@ -34,7 +43,9 @@ object ThreeWayFuelComparator {
         val deltaLitersVsMid: Double?,
         val errorPctVsMid: Double?,
         val accuracyVerdict: String,
-        val explanation: String
+        val explanation: String,
+        /** True when the tank-level drop is too small for a precise litres estimate (coarse sensor). */
+        val lowConfidence: Boolean = false
     )
 
     data class ThreeWayComparison(
@@ -122,6 +133,13 @@ object ThreeWayFuelComparator {
         val endPct = fuelSummary.endFuelPercent
         val deltaPct = if (startPct != null && endPct != null) startPct - endPct else null // positive = consumed
 
+        // Float potentiometer step resolution (~0.39%), expressed in litres for the active capacity.
+        val floatStepPct = 0.39
+        val floatStepL = tankCapacityL * floatStepPct / 100.0
+        // A small tank-level drop maps to a small absolute volume, so the coarse float step makes the
+        // litres estimate imprecise (this is exactly why session 17b8210d's tank factor diverged).
+        val f2LowConfidence = deltaPct != null && deltaPct > 0.0 && deltaPct < LOW_CONFIDENCE_DELTA_PCT
+
         val f2Liters = if (deltaPct != null && deltaPct > 0.1) {
             (deltaPct / 100.0) * tankCapacityL
         } else fuelSummary.fuelDeltaLiters
@@ -131,17 +149,29 @@ object ThreeWayFuelComparator {
         val f2DeltaLiters = if (f2Liters != null && f3Liters > 0.01) f2Liters - f3Liters else null
         val f2ErrorPct = if (f2KmL != null && f3KmL > 0.1) ((f2KmL - f3KmL) / f3KmL) * 100.0 else null
 
-        val f2Verdict = when {
-            f2ErrorPct == null -> "Float Sensor Delta Unavailable"
-            abs(f2ErrorPct) <= 8.0 -> "Good Float Tracking"
-            abs(f2ErrorPct) <= 20.0 -> "Coarse Float Quantization (±0.5% steps)"
-            else -> "Float Slosh / Gradient Inaccuracy"
-        }
-
-        val f2Explanation = when {
-            f2ErrorPct == null -> "PID 012F fuel tank level was unmeasured or fuel level change was smaller than sensor resolution."
-            abs(f2ErrorPct) <= 8.0 -> "Tank float level sensor tracked fuel drawdown consistently across this distance."
-            else -> "The mechanical fuel float has ~0.39% step resolution (±0.18 L on official 45L tank) and is susceptible to road incline tilt and cornering slosh over short trips."
+        val (f2Verdict, f2Explanation) = when {
+            f2ErrorPct == null -> "Float Sensor Delta Unavailable" to
+                "PID 012F fuel tank level was unmeasured or fuel level change was smaller than sensor resolution."
+            f2LowConfidence -> "Low Confidence (Small Δ%)" to
+                String.format(
+                    Locale.US,
+                    "Only %.1f%% tank-level drop (~%.2f L on a %.0f L tank) was measured. The float's %.2f%% step resolution (±%.2f L) makes this litres estimate imprecise at low consumption; trust Factor 1 (OBD) for short legs.",
+                    deltaPct, (deltaPct / 100.0) * tankCapacityL, tankCapacityL, floatStepPct, floatStepL
+                )
+            abs(f2ErrorPct) <= 8.0 -> "Good Float Tracking" to
+                "Tank float level sensor tracked fuel drawdown consistently across this distance."
+            abs(f2ErrorPct) <= 20.0 -> "Coarse Float Quantization" to
+                String.format(
+                    Locale.US,
+                    "Tank float has %.2f%% step resolution (±%.2f L on a %.0f L tank) and is susceptible to road incline and cornering slosh.",
+                    floatStepPct, floatStepL, tankCapacityL
+                )
+            else -> "Float Slosh / Gradient Inaccuracy" to
+                String.format(
+                    Locale.US,
+                    "Tank float has %.2f%% step resolution (±%.2f L on a %.0f L tank) and is susceptible to road incline tilt and cornering slosh over short trips.",
+                    floatStepPct, floatStepL, tankCapacityL
+                )
         }
 
         val factor2 = FactorResult(
@@ -153,7 +183,8 @@ object ThreeWayFuelComparator {
             deltaLitersVsMid = f2DeltaLiters,
             errorPctVsMid = f2ErrorPct,
             accuracyVerdict = f2Verdict,
-            explanation = f2Explanation
+            explanation = f2Explanation,
+            lowConfidence = f2LowConfidence
         )
 
         // ── Synthesis & Convergence Analysis ─────────────────────────────────────────

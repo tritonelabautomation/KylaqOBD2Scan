@@ -216,4 +216,47 @@ class ThreeWayFuelComparatorTest {
         assertEquals(4052.0, parsed.totalOdometerKm!!, 0.01)
         assertEquals(210.0, parsed.rangeKm!!, 0.01)
     }
+
+    @Test
+    fun testSmallTankDeltaFlaggedLowConfidenceAndUsesCapacity() {
+        // Mirrors session 17b8210d: only a 3.9% tank-level drop near half tank.
+        // At 50 L that is ~1.95 L, but the coarse float step makes the litres estimate imprecise.
+        val midData = MidClusterData(
+            tripId = "t_small",
+            durationMinutes = 20,
+            durationText = "0:20 h",
+            distanceKm = 31.0,
+            avgFuelEconomyKmL = 10.0,
+            avgSpeedKmh = 60.0,
+            totalOdometerKm = 4000.0,
+            ambientTempC = 29.5,
+            mode = "Since start"
+        )
+        val summary = TripFuelSummary.Summary(
+            fuelLiters = 3.0,
+            distanceKm = 31.0,
+            kmPerLiter = 10.3,
+            durationSeconds = 1200L,
+            averageSpeedKmh = 60.0,
+            movingAverageSpeedKmh = 60.0,
+            maxSpeedKmh = 90.0,
+            coastSeconds = 0.0,
+            idleSeconds = 0.0,
+            speedHistogram = emptyList(),
+            sampleCount = 10,
+            hasSpeedSeries = true,
+            hasFuelSeries = true,
+            startFuelPercent = 53.7,
+            endFuelPercent = 49.8,
+            fuelDeltaPercent = -3.9,
+            fuelDeltaLiters = 1.96
+        )
+
+        val c = ThreeWayFuelComparator.compare("t_small", summary, midData, tankCapacityL = 50.0)
+
+        // Small delta -> low confidence, regardless of how close km/L lands vs MID.
+        assertTrue(c.factor2TankFloatDelta.lowConfidence)
+        // Litres must use the supplied capacity: 3.9% * 50 L = 1.95 L.
+        assertEquals(1.95, c.factor2TankFloatDelta.fuelLiters!!, 0.01)
+    }
 }

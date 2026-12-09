@@ -91,7 +91,11 @@ fun ThreeWayFuelCard(
     }
 
     val comparison = remember(fuelSummary, midData) {
-        midData?.takeIf { it.avgFuelEconomyKmL > 0.1 }?.let { ThreeWayFuelComparator.compare(tripId, fuelSummary, it) }
+        // Use the user's calibrated tank capacity (re-derived from pump-litre calibrations, 50 L default)
+        // instead of a hardcoded constant, so the tank-factor litres estimate matches the real tank.
+        val tankL = com.example.di.AppContainer.settingsRepository.tankCapacityL()
+        midData?.takeIf { it.avgFuelEconomyKmL > 0.1 }
+            ?.let { ThreeWayFuelComparator.compare(tripId, fuelSummary, it, tankCapacityL = tankL) }
     }
 
     Card(
@@ -336,7 +340,8 @@ fun ThreeWayFuelCard(
                     errorPct = comparison.factor2TankFloatDelta.errorPctVsMid,
                     verdictBadge = comparison.factor2TankFloatDelta.accuracyVerdict,
                     badgeColor = if (comparison.factor2TankFloatDelta.errorPctVsMid == null) TextSecondaryDark else if (kotlin.math.abs(comparison.factor2TankFloatDelta.errorPctVsMid) <= 10.0) ElectricAmber else WarningRed,
-                    explanation = comparison.factor2TankFloatDelta.explanation
+                    explanation = comparison.factor2TankFloatDelta.explanation,
+                    lowConfidence = comparison.factor2TankFloatDelta.lowConfidence
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -627,6 +632,7 @@ private fun FactorRowCard(
     verdictBadge: String,
     badgeColor: Color,
     explanation: String,
+    lowConfidence: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -709,6 +715,16 @@ private fun FactorRowCard(
 
             Spacer(modifier = Modifier.height(4.dp))
             Text(explanation, color = TextSecondaryDark, fontSize = 9.sp, lineHeight = 12.sp)
+
+            if (lowConfidence) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    "⚠ Low-confidence estimate: tank-level drop too small for a precise litres figure. Prefer Factor 1 (OBD).",
+                    color = WarningRed.copy(alpha = 0.85f),
+                    fontSize = 8.sp,
+                    lineHeight = 11.sp
+                )
+            }
         }
     }
 }
