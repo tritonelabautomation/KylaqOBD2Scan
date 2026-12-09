@@ -21,8 +21,9 @@ import sys
 import xml.etree.ElementTree as ET
 
 GRADLE_ERROR = re.compile(
-    r"^\s*(e: file://.*|.*error: .*|FAILURE: Build failed with an exception\.|"
+    r"^\s*(e: .*|.*error: .*|FAILURE: Build failed with an exception\.|"
     r"> Task .* FAILED|> (?!Task ).*|Caused by: .*|\* What went wrong:.*|What went wrong:.*|"
+    r"Execution failed for task .*|.*Exception.*|.*ApplicationManager\.getApplication.*|"
     r"com\.example\.[A-Za-z0-9_]+ > [A-Za-z0-9_]+ (STARTED|PASSED|FAILED|SKIPPED).*)$"
 )
 NOISE = re.compile(

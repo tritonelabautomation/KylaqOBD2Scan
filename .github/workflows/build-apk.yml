@@ -60,11 +60,13 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          set +e
           gradle testDebugUnitTest -PciExcludeRobolectric=1 --stacktrace --continue 2>&1 | tee /tmp/unit-tests.log
           STATUS=$?
           if [ $STATUS -ne 0 ] && grep -q "ApplicationManager.getApplication() is null" /tmp/unit-tests.log; then
-            echo "KSP2 worker-init NPE flake detected - retrying once with ksp.incremental=false..."
-            gradle testDebugUnitTest -PciExcludeRobolectric=1 --stacktrace --continue -Pksp.incremental=false 2>&1 | tee /tmp/unit-tests.log
+            echo "KSP2 worker-init NPE flake detected - stopping daemon and retrying with ksp.incremental=false..."
+            gradle --stop || true
+            gradle testDebugUnitTest -PciExcludeRobolectric=1 --stacktrace --continue -Pksp.incremental=false --no-daemon 2>&1 | tee /tmp/unit-tests.log
             STATUS=$?
           fi
           exit $STATUS
@@ -208,8 +210,9 @@ jobs:
           gradle assembleDebug --stacktrace 2>&1 | tee /tmp/build.log
           STATUS=$?
           if [ $STATUS -ne 0 ] && grep -q "ApplicationManager.getApplication() is null" /tmp/build.log; then
-            echo "KSP2 worker-init NPE flake detected - retrying once with ksp.incremental=false..."
-            gradle assembleDebug --stacktrace -Pksp.incremental=false 2>&1 | tee /tmp/build.log
+            echo "KSP2 worker-init NPE flake detected - stopping daemon and retrying with ksp.incremental=false..."
+            gradle --stop || true
+            gradle assembleDebug --stacktrace -Pksp.incremental=false --no-daemon 2>&1 | tee /tmp/build.log
             STATUS=$?
           fi
           exit $STATUS
