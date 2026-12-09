@@ -29,7 +29,14 @@ data class RefuelBunkRecord(
     val note: String = "",
     val additiveName: String? = null,
     val additiveDosageMl: Double? = null,
-    val additiveCost: Double? = null
+    val additiveCost: Double? = null,
+    /**
+     * Owner ground-truth cutoff classification:
+     * - `false` = stopped cleanly at nozzle auto-cutoff
+     * - `true`  = operator filled past auto-cutoff (topped off / rounded up into filler neck)
+     * - `null`  = unconfirmed
+     */
+    val overfilledAfterAutoCut: Boolean? = null
 ) {
     val hasAdditive: Boolean get() = !additiveName.isNullOrBlank() && !additiveName.equals("None", ignoreCase = true)
     /** Float Sensor Error vs Ground Truth Pump Liters */
@@ -53,7 +60,8 @@ data class BunkNozzleStat(
     val maxAutoCutPercent: Double,
     val avgFloatErrorPct: Double,
     val avgCalibratedTankL: Double,
-    val lastFillDate: String
+    val lastFillDate: String,
+    val overfillCount: Int = 0
 )
 
 /**
@@ -91,12 +99,15 @@ object BunkNozzleStore {
     fun load(context: Context): List<RefuelBunkRecord> = getAll(context)
 
     /**
-     * Median calibrated tank capacity (litres) across valid refuel fills (`>= 10%` level rise,
-     * `> 2 L` pumped, implied capacity in `30..80 L`). Returns `null` when no qualifying fill exists.
+     * Median calibrated tank capacity (litres) across valid clean auto-cutoff fills (`>= 10%` level rise,
+     * `> 2 L` pumped, implied capacity in `30..80 L`). Excludes fills marked `overfilledAfterAutoCut == true`
+     * and unconfirmed fills that look overfilled past auto-cutoff.
      */
     fun calibratedTankCapacityOrNull(records: List<RefuelBunkRecord>): Double? {
         val valid = records.asSequence()
             .filter { (it.autoCutPercent - it.startLevelPercent) >= 10.0 && it.pumpLitres > 2.0 }
+            .filter { it.overfilledAfterAutoCut != true }
+            .filter { it.overfilledAfterAutoCut == false || !com.example.analysis.AutoCutOverfillAuditor.isRecordSuspectedOverfill(it, records) }
             .map { it.calibratedTankCapacityL }
             .filter { it in 30.0..80.0 }
             .sorted()
@@ -131,7 +142,38 @@ object BunkNozzleStore {
     }
 
     /**
+     * Updates [RefuelBunkRecord.overfilledAfterAutoCut] on a record matched by exact [idMs]
+     * or close odometer/timestamp/litres pairing.
+     */
+    fun setOverfilledAfterAutoCut(
+        context: Context,
+        idMs: Long,
+        odometerKm: Double? = null,
+        pumpLitres: Double? = null,
+        overfilled: Boolean?
+    ): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val current = getAll(context)
+        val targetId = current.firstOrNull { it.idMs == idMs }?.idMs
+            ?: current.firstOrNull { rec ->
+                val sameLitres = pumpLitres != null && kotlin.math.abs(rec.pumpLitres - pumpLitres) <= 0.6
+                val closeOdo = odometerKm != null && rec.odometerKm != null && kotlin.math.abs(rec.odometerKm - odometerKm) <= 15.0
+                val closeTime = kotlin.math.abs(rec.idMs - idMs) <= 24L * 3600L * 1000L
+                sameLitres && (closeOdo || closeTime)
+            }?.idMs
+            ?: return false
+
+        val updated = current.map { if (it.idMs == targetId) it.copy(overfilledAfterAutoCut = overfilled) else it }
+        val jsonArray = JSONArray()
+        updated.forEach { jsonArray.put(encodeToJson(it)) }
+        prefs.edit().putString(KEY_RECORDS, jsonArray.toString()).apply()
+        return true
+    }
+
+    /**
      * Aggregates stats per Bunk & Nozzle to evaluate auto-cut off variations.
+     * Excludes confirmed operator overfills (`overfilledAfterAutoCut == true`) from cutoff % and
+     * tank-size averages whenever at least one non-overfilled fill exists for that nozzle.
      */
     fun statsPerBunkAndNozzle(context: Context): List<BunkNozzleStat> {
         val records = getAll(context)
@@ -140,9 +182,17 @@ object BunkNozzleStore {
         return records.groupBy { "${it.stationName.trim()} | ${it.nozzleId.trim()}" }
             .map { (_, group) ->
                 val first = group.first()
-                val cuts = group.map { it.autoCutPercent }
-                val errors = group.map { it.floatErrorPct }
-                val caps = group.map { it.calibratedTankCapacityL }
+                val overfillCount = group.count { it.overfilledAfterAutoCut == true }
+                val cleanGroup = group.filter {
+                    it.overfilledAfterAutoCut != true &&
+                        (it.overfilledAfterAutoCut == false || !com.example.analysis.AutoCutOverfillAuditor.isRecordSuspectedOverfill(it, records))
+                }.ifEmpty {
+                    group.filter { it.overfilledAfterAutoCut != true }.ifEmpty { group }
+                }
+
+                val cuts = cleanGroup.map { it.autoCutPercent }
+                val errors = cleanGroup.map { it.floatErrorPct }
+                val caps = cleanGroup.map { it.calibratedTankCapacityL }
 
                 BunkNozzleStat(
                     stationName = first.stationName,
@@ -153,7 +203,8 @@ object BunkNozzleStore {
                     maxAutoCutPercent = cuts.maxOrNull() ?: first.autoCutPercent,
                     avgFloatErrorPct = errors.average(),
                     avgCalibratedTankL = caps.average(),
-                    lastFillDate = first.timestampUtc.take(10)
+                    lastFillDate = first.timestampUtc.take(10),
+                    overfillCount = overfillCount
                 )
             }.sortedByDescending { it.fillCount }
     }
@@ -180,12 +231,16 @@ object BunkNozzleStore {
         r.additiveName?.let { json.put("additiveName", it) }
         r.additiveDosageMl?.let { json.put("additiveDosageMl", it) }
         r.additiveCost?.let { json.put("additiveCost", it) }
+        r.overfilledAfterAutoCut?.let { json.put("overfilledAfterAutoCut", it) }
         json.put("note", r.note)
         return json
     }
 
     private fun decodeFromJson(json: JSONObject): RefuelBunkRecord? {
         return try {
+            val overfilled = if (json.has("overfilledAfterAutoCut") && !json.isNull("overfilledAfterAutoCut")) {
+                json.optBoolean("overfilledAfterAutoCut")
+            } else null
             RefuelBunkRecord(
                 idMs = json.optLong("idMs", System.currentTimeMillis()),
                 timestampUtc = json.optString("timestampUtc", ""),
@@ -207,7 +262,8 @@ object BunkNozzleStore {
                 note = json.optString("note", ""),
                 additiveName = json.optString("additiveName", null)?.takeIf { it.isNotBlank() && it != "null" },
                 additiveDosageMl = json.optDouble("additiveDosageMl", Double.NaN).takeIf { !it.isNaN() },
-                additiveCost = json.optDouble("additiveCost", Double.NaN).takeIf { !it.isNaN() }
+                additiveCost = json.optDouble("additiveCost", Double.NaN).takeIf { !it.isNaN() },
+                overfilledAfterAutoCut = overfilled
             )
         } catch (e: Exception) {
             null

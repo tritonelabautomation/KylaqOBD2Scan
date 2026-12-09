@@ -965,6 +965,55 @@ fun MainApp(viewModel: MainViewModel) {
         )
     }
 
+    val pendingOverfill by viewModel.pendingOverfillPrompt.collectAsState()
+    if (!keepAliveRecording && restartRefuel == null) {
+        pendingOverfill?.let { item ->
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissOverfillPromptForNow(item.idMs) },
+                title = { Text("Did the station fill past auto-cutoff?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val datePart = item.dateUtc.take(10).ifBlank { "Past fill-up" }
+                        val stationPart = buildString {
+                            append(item.stationName)
+                            item.nozzleId?.takeIf { it.isNotBlank() }?.let { append(" ($it)") }
+                        }
+                        val odoPart = item.odometerKm?.let { String.format(java.util.Locale.US, " · %.0f km", it) } ?: ""
+                        Text(
+                            "$datePart · $stationPart · ${String.format(java.util.Locale.US, "%.2f L", item.pumpLitres)}$odoPart",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        if (item.reason.isNotBlank()) {
+                            Text(item.reason, fontSize = 12.sp)
+                        }
+                        Text(
+                            "Did the fuel station operator keep filling even after the nozzle's auto-cutoff? " +
+                                "Confirming Yes or No keeps your auto-cutoff profile and calibrated tank capacity accurate.",
+                            fontSize = 11.sp,
+                            color = Color(0xFF8E8E93)
+                        )
+                    }
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { viewModel.setFillOverfillStatus(item.idMs, false) }) {
+                            Text("No (Auto-Cut)")
+                        }
+                        TextButton(onClick = { viewModel.setFillOverfillStatus(item.idMs, true) }) {
+                            Text("Yes (Overfilled)")
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissOverfillPromptForNow(item.idMs) }) {
+                        Text("Later")
+                    }
+                }
+            )
+        }
+    }
+
     if (showQuickAdd) {
         AlertDialog(
             onDismissRequest = { showQuickAdd = false },

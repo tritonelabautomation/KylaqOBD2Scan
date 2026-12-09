@@ -53,17 +53,22 @@ fun FuelCostsScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val repo = viewModel.fuelLogRepository
     var refresh by remember { mutableStateOf(0) }
-    val entries = remember(refresh) { repo.entries() }
-    val stats = remember(refresh) { repo.stats() }
+    val fuelChangeTick by repo.changeTick.collectAsState()
+    val entries = remember(refresh, fuelChangeTick) { repo.entries() }
+    val stats = remember(refresh, fuelChangeTick) { repo.stats() }
     var showAdd by remember { mutableStateOf(false) }
     val lastBackupMs by viewModel.settingsRepository.lastBackupTimestamp.collectAsState()
+    val overfillAuditItems by viewModel.overfillAuditItems.collectAsState()
 
     // Since-refuel tracking (owner 2026-09-19): detected level-rise events and the app's own
     // consumption since the newest one - the cluster's SINCE REFUEL tab, plus what the cluster
     // cannot show: the pump-litre calibration of the app's estimate.
     val refuelEvents by viewModel.refuelEventsFlow().collectAsState(initial = emptyList())
     var sinceRefuel by remember { mutableStateOf<com.example.analysis.SinceRefuelStats.Stats?>(null) }
-    LaunchedEffect(refresh, refuelEvents) { sinceRefuel = viewModel.sinceRefuelStats() }
+    LaunchedEffect(refresh, fuelChangeTick, refuelEvents) {
+        sinceRefuel = viewModel.sinceRefuelStats()
+        viewModel.refreshOverfillAuditAndTankCapacity()
+    }
 
     // Driving Data, the cluster's three tabs (owner 2026-09-19, infotainment photo): SINCE START
     // is the live session, SINCE REFUEL the detected-event window, LONG-TERM everything recorded.
@@ -73,7 +78,7 @@ fun FuelCostsScreen(
     var odoNow by remember { mutableStateOf<Double?>(null) }
     var levelNow by remember { mutableStateOf<Double?>(null) }
     var capacityL by remember { mutableStateOf(50.0) }
-    LaunchedEffect(refresh, refuelEvents, ddTab) {
+    LaunchedEffect(refresh, fuelChangeTick, refuelEvents, ddTab) {
         if (ddTab == 0) sinceStart = viewModel.sinceStartStats()
         if (ddTab == 2) longTerm = viewModel.longTermStats()
         odoNow = viewModel.currentOdoKm()
@@ -144,10 +149,28 @@ fun FuelCostsScreen(
                 )
             }
 
+            val pendingOverfills = overfillAuditItems.filter { it.needsUserConfirmation }
+            if (pendingOverfills.isNotEmpty()) {
+                item(key = "overfill-review-banner") {
+                    SuspectedOverfillReviewCard(
+                        items = pendingOverfills,
+                        onAnswer = { idMs, overfilled ->
+                            viewModel.setFillOverfillStatus(idMs, overfilled)
+                            refresh++
+                        }
+                    )
+                }
+            }
+
             // Petrol Bunk & Dispenser Nozzle Auto-Cut Profiler
             item {
                 BunkNozzleCard(
-                    onOpenLogger = { editTarget = null; showAdd = true }
+                    onOpenLogger = { editTarget = null; showAdd = true },
+                    externalRefreshKey = refresh + fuelChangeTick.toInt(),
+                    onUpdateOverfillStatus = { idMs, flag ->
+                        viewModel.setFillOverfillStatus(idMs, flag)
+                        refresh++
+                    }
                 )
             }
 
@@ -283,6 +306,9 @@ fun FuelCostsScreen(
             val prevOdoById = mutableMapOf<Long, Double?>()
             chronologicalForPrev.forEachIndexed { idx, e -> prevOdoById[e.idMs] = if (idx > 0) chronologicalForPrev[idx - 1].odometerKm else null }
             val intervalById = stats.intervals.toMap()
+            val auditByEntryId = overfillAuditItems.mapNotNull { item ->
+                item.fuelEntryIdMs?.let { it to item }
+            }.toMap()
             val descending = entries.sortedByDescending { it.idMs }
             var currentMonth = ""
             descending.forEach { entry ->
@@ -300,6 +326,8 @@ fun FuelCostsScreen(
                 }
                 item(key = entry.idMs) {
                     val syncState = com.example.data.BackupSyncStatus.forItem(lastBackupMs, entry.idMs)
+                    val auditItem = auditByEntryId[entry.idMs]
+                    val effectiveOverfilled = entry.overfilledAfterAutoCut ?: auditItem?.overfilledAfterAutoCut
                     Card(
                         shape = RoundedCornerShape(12.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -383,11 +411,104 @@ fun FuelCostsScreen(
                                         }
                                     }
                                 }
+                                if (!entry.partial) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        when (effectiveOverfilled) {
+                                            false -> {
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = NeonEmerald.copy(alpha = 0.15f),
+                                                    modifier = Modifier.clickable {
+                                                        viewModel.setFillOverfillStatus(entry.idMs, true)
+                                                        refresh++
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        "✓ AUTO-CUTOFF · tap if overfilled",
+                                                        color = NeonEmerald,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            true -> {
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = ElectricAmber.copy(alpha = 0.18f),
+                                                    modifier = Modifier.clickable {
+                                                        viewModel.setFillOverfillStatus(entry.idMs, false)
+                                                        refresh++
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        "⚠ OVERFILLED PAST AUTO-CUT · tap if auto-cut",
+                                                        color = ElectricAmber,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            null -> {
+                                                val suspected = auditItem?.isSuspectedOverfill == true
+                                                Text(
+                                                    if (suspected) "⚠ > Auto-cut? Filled past cutoff:" else "Filled past auto-cut?",
+                                                    color = if (suspected) ElectricAmber else TextSecondaryDark,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = if (suspected) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = ElectricAmber.copy(alpha = 0.18f),
+                                                    modifier = Modifier.clickable {
+                                                        viewModel.setFillOverfillStatus(entry.idMs, true)
+                                                        refresh++
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        "Yes",
+                                                        color = ElectricAmber,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = NeonEmerald.copy(alpha = 0.16f),
+                                                    modifier = Modifier.clickable {
+                                                        viewModel.setFillOverfillStatus(entry.idMs, false)
+                                                        refresh++
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        "No",
+                                                        color = NeonEmerald,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             IconButton(onClick = { editTarget = entry; showAdd = true }) {
                                 Icon(Icons.Default.Edit, contentDescription = "Edit entry", tint = TextSecondaryDark, modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { repo.delete(entry.idMs); refresh++; viewModel.triggerImmediateBackup() }) {
+                            IconButton(onClick = {
+                                repo.delete(entry.idMs)
+                                BunkNozzleStore.delete(context, entry.idMs)
+                                viewModel.refreshOverfillAuditAndTankCapacity()
+                                refresh++
+                                viewModel.triggerImmediateBackup()
+                            }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete", tint = WarningRed, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -401,15 +522,27 @@ fun FuelCostsScreen(
         val fallbackPreLevel = refuelEvents.firstOrNull()?.levelBeforePct
             ?: viewModel.settingsRepository.lastLevelStamp()?.second
             ?: levelNow
+        val pairedBunk = remember(editTarget) {
+            editTarget?.let { target ->
+                com.example.analysis.AutoCutOverfillAuditor.findMatchingBunkRecord(
+                    target,
+                    BunkNozzleStore.getAll(context)
+                )
+            }
+        }
         RefuelLoggingDialog(
             initialLiters = editTarget?.liters ?: receiptPrefill?.liters,
             initialPrice = editTarget?.pricePerL,
             initialOdoKm = editTarget?.odometerKm ?: receiptPrefill?.odoKm ?: odoNow,
-            initialPreLevelPct = receiptPrefill?.levelBeforePct ?: fallbackPreLevel,
-            initialPostLevelPct = receiptPrefill?.levelAfterPct ?: levelNow,
+            initialPreLevelPct = if (editTarget != null) pairedBunk?.startLevelPercent else (receiptPrefill?.levelBeforePct ?: fallbackPreLevel),
+            initialPostLevelPct = if (editTarget != null) pairedBunk?.autoCutPercent else (receiptPrefill?.levelAfterPct ?: levelNow),
             initialStation = editTarget?.station ?: "",
             initialGrade = editTarget?.grade ?: FuelLogCodec.GRADE_X95,
             initialNote = editTarget?.note ?: "",
+            existingIdMs = editTarget?.idMs,
+            existingTimestampUtc = editTarget?.dateUtc,
+            existingBunkRecord = pairedBunk,
+            initialOverfilledAfterAutoCut = editTarget?.overfilledAfterAutoCut ?: pairedBunk?.overfilledAfterAutoCut,
             onDismiss = { showAdd = false; editTarget = null; receiptPrefill = null },
             onSaved = { record ->
                 editTarget?.let { repo.delete(it.idMs) }
@@ -423,16 +556,14 @@ fun FuelCostsScreen(
                         station = record.stationName,
                         grade = record.fuelGrade,
                         note = record.note,
-                        partial = false,
+                        partial = editTarget?.partial ?: false,
                         additive = record.additiveName,
                         additiveDosageMl = record.additiveDosageMl,
-                        additiveCost = record.additiveCost
+                        additiveCost = record.additiveCost,
+                        overfilledAfterAutoCut = record.overfilledAfterAutoCut
                     )
                 )
-                BunkNozzleStore.calibratedTankCapacityOrNull(context)?.let { calibratedL ->
-                    viewModel.settingsRepository.setTankCapacityL(calibratedL)
-                }
-                viewModel.calibrateAfterFuelEntry(record.pumpLitres, record.odometerKm, false)
+                viewModel.calibrateAfterFuelEntry(record.pumpLitres, record.odometerKm, editTarget?.partial ?: false)
                 viewModel.triggerImmediateBackup()
                 if (record.fuelGrade != FuelLogCodec.GRADE_UNKNOWN) {
                     viewModel.tagFuelGrade(record.fuelGrade)
@@ -587,5 +718,88 @@ private fun StatBlock(value: String, label: String, modifier: Modifier = Modifie
     Column(modifier) {
         Text(value, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Text(label, color = Color(0xFF8E8E93), fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun SuspectedOverfillReviewCard(
+    items: List<com.example.analysis.AutoCutOverfillAuditor.FillAuditItem>,
+    onAnswer: (Long, Boolean) -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E)),
+        border = androidx.compose.foundation.BorderStroke(1.dp, ElectricAmber.copy(alpha = 0.6f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Warning, contentDescription = null, tint = ElectricAmber, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text(
+                        "DID THE STATION FILL PAST AUTO-CUTOFF? (${items.size})",
+                        color = ElectricAmber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Confirm Yes or No so filler-neck top-offs don't skew your auto-cutoff profile or calibrated tank size.",
+                        color = TextSecondaryDark,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+
+            items.take(6).forEach { item ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFF2C2C2E),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        val dateStr = item.dateUtc.take(10).ifBlank { "Past fill-up" }
+                        val odoStr = item.odometerKm?.let { String.format(Locale.US, " · %.0f km", it) } ?: ""
+                        Text(
+                            "$dateStr · ${item.stationName} · ${String.format(Locale.US, "%.2f L", item.pumpLitres)}$odoStr",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (item.reason.isNotBlank()) {
+                            Text(item.reason, color = ElectricAmber, fontSize = 10.sp, lineHeight = 14.sp)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { onAnswer(item.idMs, false) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("No · Stopped at Auto-Cut", color = NeonEmerald, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = { onAnswer(item.idMs, true) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricAmber),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("Yes · Overfilled", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

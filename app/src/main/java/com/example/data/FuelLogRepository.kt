@@ -31,7 +31,14 @@ object FuelLogCodec {
         val partial: Boolean = false,
         val additive: String? = null,
         val additiveDosageMl: Double? = null,
-        val additiveCost: Double? = null
+        val additiveCost: Double? = null,
+        /**
+         * Owner ground-truth cutoff classification:
+         * - `false` = stopped cleanly at nozzle auto-cutoff (valid for tank/nozzle calibration)
+         * - `true`  = operator kept filling / topped off after auto-cutoff (excluded from linear float tank calibration)
+         * - `null`  = unconfirmed / unknown
+         */
+        val overfilledAfterAutoCut: Boolean? = null
     ) {
         val totalCost: Double get() = liters * pricePerL + (additiveCost ?: 0.0)
         val hasAdditive: Boolean get() = !additive.isNullOrBlank() && !additive.equals("None", ignoreCase = true)
@@ -60,12 +67,17 @@ object FuelLogCodec {
         if (e.partial) "1" else "0",
         esc(e.additive ?: ""),
         e.additiveDosageMl?.let { num(it) } ?: "-",
-        e.additiveCost?.let { num(it) } ?: "-"
+        e.additiveCost?.let { num(it) } ?: "-",
+        when (e.overfilledAfterAutoCut) {
+            true -> "1"
+            false -> "0"
+            null -> "-"
+        }
     ).joinToString("|")
 
     fun decode(line: String): FuelEntry? {
         val p = line.split('|')
-        // v1 (9), v2 (10), v2 with additives (13) stay readable: partial defaults to false.
+        // v1 (9), v2 (10), v2 with additives (13), v2 with overfill flag (14) stay readable.
         val partial = when {
             p[0] == "f2" && p.size >= 10 -> p[9] == "1"
             p[0] == "f1" && p.size == 9 -> false
@@ -76,6 +88,11 @@ object FuelLogCodec {
             val additive = p.getOrNull(10)?.let { unesc(it).takeIf { s -> s.isNotBlank() } }
             val dosage = p.getOrNull(11)?.toDoubleOrNull()
             val addCost = p.getOrNull(12)?.toDoubleOrNull()
+            val overfilled = when (p.getOrNull(13)) {
+                "1" -> true
+                "0" -> false
+                else -> null
+            }
             FuelEntry(
                 idMs = p[1].toLong(),
                 dateUtc = p[2],
@@ -88,7 +105,8 @@ object FuelLogCodec {
                 partial = partial,
                 additive = additive,
                 additiveDosageMl = dosage,
-                additiveCost = addCost
+                additiveCost = addCost,
+                overfilledAfterAutoCut = overfilled
             )
         } catch (e: NumberFormatException) {
             null
@@ -153,7 +171,7 @@ object FuelLogCodec {
     }
 
     // ---- Fuelio-parity selective CSV export/import (merge-safe) ----
-    private const val CSV_HEADER = "idMs,dateUtc,liters,pricePerL,odometerKm,station,grade,note,partial"
+    private const val CSV_HEADER = "idMs,dateUtc,liters,pricePerL,odometerKm,station,grade,note,partial,overfilledAfterAutoCut"
 
     fun toCsv(entries: List<FuelEntry>): String = buildString {
         appendLine(CSV_HEADER)
@@ -163,7 +181,12 @@ object FuelLogCodec {
                     e.idMs.toString(), csv(e.dateUtc), csv(num(e.liters)), csv(num(e.pricePerL)),
                     e.odometerKm?.let { num(it) } ?: "", csv(e.station.replace("\n", " ")),
                     csv(e.grade), csv(e.note.replace("\n", "\\n")),
-                    if (e.partial) "1" else "0"
+                    if (e.partial) "1" else "0",
+                    when (e.overfilledAfterAutoCut) {
+                        true -> "1"
+                        false -> "0"
+                        null -> ""
+                    }
                 ).joinToString(",")
             )
         }
@@ -176,6 +199,13 @@ object FuelLogCodec {
         .mapNotNull { line ->
             val c = splitCsvLine(line)
             if (c.size < 9) null else try {
+                val overfilled = c.getOrNull(9)?.trim()?.lowercase()?.let {
+                    when (it) {
+                        "1", "true", "yes" -> true
+                        "0", "false", "no" -> false
+                        else -> null
+                    }
+                }
                 FuelEntry(
                     idMs = c[0].toLong(),
                     dateUtc = c[1],
@@ -185,7 +215,8 @@ object FuelLogCodec {
                     station = c[5],
                     grade = c[6],
                     note = c[7].replace("\\n", "\n"),
-                    partial = c[8] == "1"
+                    partial = c[8] == "1",
+                    overfilledAfterAutoCut = overfilled
                 )
             } catch (e: NumberFormatException) { null }
         }
@@ -303,6 +334,28 @@ class FuelLogRepository(context: Context) {
         val remaining = entries().filterNot { it.idMs == idMs }
         prefs.edit().putString("fuel_log", remaining.joinToString("\n") { FuelLogCodec.encode(it) }).apply()
         bump()
+    }
+
+    /**
+     * Updates the auto-cutoff vs operator-overfill flag on an existing fill-up in place,
+     * preserving its original timestamp, ordering, and fields.
+     */
+    fun setOverfilledAfterAutoCut(idMs: Long, overfilled: Boolean?): Boolean {
+        val current = entries()
+        var changed = false
+        val updated = current.map { entry ->
+            if (entry.idMs == idMs) {
+                changed = true
+                entry.copy(overfilledAfterAutoCut = overfilled)
+            } else {
+                entry
+            }
+        }
+        if (changed) {
+            prefs.edit().putString("fuel_log", updated.joinToString("\n") { FuelLogCodec.encode(it) }).apply()
+            bump()
+        }
+        return changed
     }
 
     /**

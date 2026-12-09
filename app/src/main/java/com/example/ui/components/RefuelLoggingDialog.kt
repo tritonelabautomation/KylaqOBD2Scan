@@ -58,41 +58,62 @@ fun RefuelLoggingDialog(
     initialStation: String = "",
     initialGrade: String = FuelLogCodec.GRADE_X95,
     initialNote: String = "",
+    existingIdMs: Long? = null,
+    existingTimestampUtc: String? = null,
+    existingBunkRecord: RefuelBunkRecord? = null,
+    initialOverfilledAfterAutoCut: Boolean? = null,
     onDismiss: () -> Unit,
     onSaved: (RefuelBunkRecord) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var liters by remember { mutableStateOf(initialLiters?.let { String.format(Locale.US, "%.2f", it) } ?: "") }
-    var price by remember { mutableStateOf(initialPrice?.let { String.format(Locale.US, "%.2f", it) } ?: "108.50") }
+    val seedLiters = initialLiters ?: existingBunkRecord?.pumpLitres
+    val seedPrice = initialPrice ?: existingBunkRecord?.pricePerL
+    val seedOdo = initialOdoKm ?: existingBunkRecord?.odometerKm
+    val seedPreLevel = existingBunkRecord?.startLevelPercent ?: initialPreLevelPct
+    val seedPostLevel = existingBunkRecord?.autoCutPercent ?: initialPostLevelPct
+
+    var liters by remember { mutableStateOf(seedLiters?.let { String.format(Locale.US, "%.2f", it) } ?: "") }
+    var price by remember { mutableStateOf(seedPrice?.let { String.format(Locale.US, "%.2f", it) } ?: "108.50") }
     var total by remember {
         mutableStateOf(
-            if (initialLiters != null && initialPrice != null)
-                String.format(Locale.US, "%.2f", initialLiters * initialPrice)
+            if (seedLiters != null && seedPrice != null)
+                String.format(Locale.US, "%.2f", seedLiters * seedPrice)
             else ""
         )
     }
-    var odo by remember { mutableStateOf(initialOdoKm?.let { String.format(Locale.US, "%.0f", it) } ?: "") }
-    var station by remember { mutableStateOf(initialStation) }
-    var nozzle by remember { mutableStateOf("Nozzle #1") }
-    var grade by remember { mutableStateOf(if (initialGrade.isNotBlank() && initialGrade != FuelLogCodec.GRADE_UNKNOWN) initialGrade else FuelLogCodec.GRADE_X95) }
-    var preLevelPct by remember { mutableStateOf(initialPreLevelPct?.let { String.format(Locale.US, "%.1f", it) } ?: "") }
-    var postLevelPct by remember { mutableStateOf(initialPostLevelPct?.let { String.format(Locale.US, "%.1f", it) } ?: "100.0") }
+    var odo by remember { mutableStateOf(seedOdo?.let { String.format(Locale.US, "%.0f", it) } ?: "") }
+    var station by remember { mutableStateOf(initialStation.ifBlank { existingBunkRecord?.stationName ?: "" }) }
+    var nozzle by remember { mutableStateOf(existingBunkRecord?.nozzleId ?: "Nozzle #1") }
+    var grade by remember {
+        val g = initialGrade.takeIf { it.isNotBlank() && it != FuelLogCodec.GRADE_UNKNOWN }
+            ?: existingBunkRecord?.fuelGrade
+            ?: FuelLogCodec.GRADE_X95
+        mutableStateOf(g)
+    }
+    var preLevelPct by remember { mutableStateOf(seedPreLevel?.let { String.format(Locale.US, "%.1f", it) } ?: "") }
+    var postLevelPct by remember { mutableStateOf(seedPostLevel?.let { String.format(Locale.US, "%.1f", it) } ?: "100.0") }
+    var overfilledState by remember {
+        mutableStateOf(initialOverfilledAfterAutoCut ?: existingBunkRecord?.overfilledAfterAutoCut)
+    }
+    var showOverfillConfirmModal by remember { mutableStateOf(false) }
 
-    var midDistanceKm by remember { mutableStateOf("") }
-    var midEconomyKmL by remember { mutableStateOf("") }
-    var midRangeKm by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf(initialNote) }
+    var midDistanceKm by remember { mutableStateOf(existingBunkRecord?.midSinceRefuelKm?.let { String.format(Locale.US, "%.1f", it) } ?: "") }
+    var midEconomyKmL by remember { mutableStateOf(existingBunkRecord?.midEconomyKmL?.let { String.format(Locale.US, "%.1f", it) } ?: "") }
+    var midRangeKm by remember { mutableStateOf(existingBunkRecord?.midRangeKm?.let { String.format(Locale.US, "%.0f", it) } ?: "") }
+    var note by remember { mutableStateOf(initialNote.ifBlank { existingBunkRecord?.note ?: "" }) }
 
     // Fuel Additive State
-    var additiveSelected by remember { mutableStateOf("None") }
-    var customAdditiveName by remember { mutableStateOf("") }
-    var additiveDosageMl by remember { mutableStateOf("") }
-    var additiveCost by remember { mutableStateOf("") }
+    var additiveSelected by remember {
+        mutableStateOf(if (existingBunkRecord?.hasAdditive == true) "Custom" else "None")
+    }
+    var customAdditiveName by remember { mutableStateOf(existingBunkRecord?.additiveName ?: "") }
+    var additiveDosageMl by remember { mutableStateOf(existingBunkRecord?.additiveDosageMl?.toString() ?: "") }
+    var additiveCost by remember { mutableStateOf(existingBunkRecord?.additiveCost?.toString() ?: "") }
 
-    var receiptPhotoUri by remember { mutableStateOf<String?>(null) }
-    var midPhotoUri by remember { mutableStateOf<String?>(null) }
+    var receiptPhotoUri by remember { mutableStateOf(existingBunkRecord?.receiptPhotoUri) }
+    var midPhotoUri by remember { mutableStateOf(existingBunkRecord?.midPhotoUri) }
 
     var isScanningReceipt by remember { mutableStateOf(false) }
     var isScanningMid by remember { mutableStateOf(false) }
@@ -161,12 +182,87 @@ fun RefuelLoggingDialog(
 
     // Calculations for dynamic 3-factor calibration preview
     val pumpLVal = liters.toDoubleOrNull() ?: 0.0
-    val preLvlVal = preLevelPct.toDoubleOrNull() ?: initialPreLevelPct ?: 0.0
-    val postLvlVal = postLevelPct.toDoubleOrNull() ?: initialPostLevelPct ?: 100.0
+    val preLvlParsed = preLevelPct.toDoubleOrNull() ?: seedPreLevel
+    val postLvlParsed = postLevelPct.toDoubleOrNull() ?: seedPostLevel
+    val preLvlVal = preLvlParsed ?: 0.0
+    val postLvlVal = postLvlParsed ?: 100.0
     val deltaLvlVal = maxOf(0.0, postLvlVal - preLvlVal)
     val floatLVal = (deltaLvlVal / 100.0) * 50.0
     val floatErrorPct = if (pumpLVal > 0.1) ((pumpLVal - floatLVal) / pumpLVal) * 100.0 else 0.0
     val calibratedCapL = if (deltaLvlVal > 5.0 && pumpLVal > 0.5) (pumpLVal / (deltaLvlVal / 100.0)) else 50.0
+
+    val priorBunkRecords = remember(context, existingIdMs, existingBunkRecord) {
+        BunkNozzleStore.getAll(context).filterNot {
+            it.idMs == existingIdMs || it.idMs == existingBunkRecord?.idMs
+        }
+    }
+    val hasExplicitLevels = preLevelPct.isNotBlank() || seedPreLevel != null
+    val draftAssessment = remember(pumpLVal, preLvlParsed, postLvlParsed, hasExplicitLevels, station, nozzle, priorBunkRecords) {
+        com.example.analysis.AutoCutOverfillAuditor.assessDraft(
+            pumpLitres = pumpLVal,
+            startLevelPct = if (hasExplicitLevels) preLvlParsed else null,
+            postLevelPct = if (hasExplicitLevels) postLvlParsed else null,
+            stationName = station,
+            nozzleId = nozzle,
+            partial = false,
+            bunkRecords = priorBunkRecords
+        )
+    }
+
+    fun persistRecord(finalOverfilled: Boolean?) {
+        val lVal = liters.toDoubleOrNull()
+        if (lVal == null || lVal <= 0.0) {
+            Toast.makeText(context, "Please enter pumped litres", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pVal = price.toDoubleOrNull() ?: 0.0
+        val totVal = total.toDoubleOrNull() ?: (lVal * pVal)
+        val cutVal = postLevelPct.toDoubleOrNull() ?: seedPostLevel ?: 100.0
+        val startVal = preLevelPct.toDoubleOrNull() ?: seedPreLevel ?: 0.0
+        val odoVal = odo.toDoubleOrNull()
+        val distVal = midDistanceKm.toDoubleOrNull()
+        val econVal = midEconomyKmL.toDoubleOrNull()
+        val rangeVal = midRangeKm.toDoubleOrNull()
+        val addDosage = additiveDosageMl.toDoubleOrNull()
+        val addCost = additiveCost.toDoubleOrNull()
+        val addName = if (additiveSelected != "None" && customAdditiveName.isNotBlank()) customAdditiveName else null
+
+        val resolvedIdMs = existingIdMs ?: existingBunkRecord?.idMs ?: System.currentTimeMillis()
+        val resolvedTimestamp = existingTimestampUtc
+            ?: existingBunkRecord?.timestampUtc
+            ?: com.example.data.RecordTime.stamp(resolvedIdMs)
+
+        if (existingBunkRecord != null && existingBunkRecord.idMs != resolvedIdMs) {
+            BunkNozzleStore.delete(context, existingBunkRecord.idMs)
+        }
+
+        val record = RefuelBunkRecord(
+            idMs = resolvedIdMs,
+            timestampUtc = resolvedTimestamp,
+            stationName = station.ifBlank { "Petrol Pump" },
+            nozzleId = nozzle,
+            fuelGrade = grade,
+            autoCutPercent = cutVal,
+            startLevelPercent = startVal,
+            pumpLitres = lVal,
+            floatDeltaLitres = maxOf(0.0, (cutVal - startVal) / 100.0 * 50.0),
+            pricePerL = pVal,
+            totalCost = totVal,
+            odometerKm = odoVal,
+            midSinceRefuelKm = distVal,
+            midEconomyKmL = econVal,
+            midRangeKm = rangeVal,
+            receiptPhotoUri = receiptPhotoUri,
+            midPhotoUri = midPhotoUri,
+            note = note,
+            additiveName = addName,
+            additiveDosageMl = addDosage,
+            additiveCost = addCost,
+            overfilledAfterAutoCut = finalOverfilled
+        )
+        BunkNozzleStore.save(context, record)
+        onSaved(record)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -470,6 +566,52 @@ fun RefuelLoggingDialog(
                     )
                 }
 
+                // Operator Overfill vs Auto-Cutoff Question
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "Did the fuel station keep filling after auto-cutoff?",
+                        color = if (draftAssessment.isSuspectedOverfill && overfilledState == null) ElectricAmber else TextSecondaryDark,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = overfilledState == false,
+                            onClick = { overfilledState = false },
+                            label = { Text("No · Auto-Cut", fontSize = 10.sp) }
+                        )
+                        FilterChip(
+                            selected = overfilledState == true,
+                            onClick = { overfilledState = true },
+                            label = { Text("Yes · Overfilled", fontSize = 10.sp) }
+                        )
+                        FilterChip(
+                            selected = overfilledState == null,
+                            onClick = { overfilledState = null },
+                            label = { Text("Unconfirmed", fontSize = 10.sp) }
+                        )
+                    }
+                    if (draftAssessment.isSuspectedOverfill && overfilledState == null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = ElectricAmber.copy(alpha = 0.14f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, ElectricAmber.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "⚠ ${draftAssessment.reason} Please confirm Yes or No above so we know whether this fill stopped at auto-cutoff or was topped off after auto-cutoff.",
+                                color = ElectricAmber,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+                }
+
                 // Odometer
                 OutlinedTextField(
                     value = odo,
@@ -528,7 +670,11 @@ fun RefuelLoggingDialog(
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Derived Calibrated Tank Size:", color = TextSecondaryDark, fontSize = 11.sp)
-                                Text(String.format(Locale.US, "%.1f L (vs 50.0L nominal)", calibratedCapL), color = CyberCyan, fontSize = 11.sp)
+                                if (overfilledState == true) {
+                                    Text("Excluded (Overfill past auto-cut)", color = ElectricAmber, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                } else {
+                                    Text(String.format(Locale.US, "%.1f L (vs 50.0L nominal)", calibratedCapL), color = CyberCyan, fontSize = 11.sp)
+                                }
                             }
                         }
                     }
@@ -539,44 +685,12 @@ fun RefuelLoggingDialog(
             Button(
                 onClick = {
                     val lVal = liters.toDoubleOrNull()
-                    val pVal = price.toDoubleOrNull() ?: 0.0
-                    val totVal = total.toDoubleOrNull() ?: (if (lVal != null) lVal * pVal else 0.0)
-                    val cutVal = postLevelPct.toDoubleOrNull() ?: initialPostLevelPct ?: 100.0
-                    val startVal = preLevelPct.toDoubleOrNull() ?: initialPreLevelPct ?: 0.0
-                    val odoVal = odo.toDoubleOrNull()
-                    val distVal = midDistanceKm.toDoubleOrNull()
-                    val econVal = midEconomyKmL.toDoubleOrNull()
-                    val rangeVal = midRangeKm.toDoubleOrNull()
-                    val addDosage = additiveDosageMl.toDoubleOrNull()
-                    val addCost = additiveCost.toDoubleOrNull()
-                    val addName = if (additiveSelected != "None" && customAdditiveName.isNotBlank()) customAdditiveName else null
-
-                    if (lVal != null && lVal > 0.0) {
-                        val record = RefuelBunkRecord(
-                            stationName = station.ifBlank { "Petrol Pump" },
-                            nozzleId = nozzle,
-                            fuelGrade = grade,
-                            autoCutPercent = cutVal,
-                            startLevelPercent = startVal,
-                            pumpLitres = lVal,
-                            floatDeltaLitres = maxOf(0.0, (cutVal - startVal) / 100.0 * 50.0),
-                            pricePerL = pVal,
-                            totalCost = totVal,
-                            odometerKm = odoVal,
-                            midSinceRefuelKm = distVal,
-                            midEconomyKmL = econVal,
-                            midRangeKm = rangeVal,
-                            receiptPhotoUri = receiptPhotoUri,
-                            midPhotoUri = midPhotoUri,
-                            note = note,
-                            additiveName = addName,
-                            additiveDosageMl = addDosage,
-                            additiveCost = addCost
-                        )
-                        BunkNozzleStore.save(context, record)
-                        onSaved(record)
-                    } else {
+                    if (lVal == null || lVal <= 0.0) {
                         Toast.makeText(context, "Please enter pumped litres", Toast.LENGTH_SHORT).show()
+                    } else if (draftAssessment.isSuspectedOverfill && overfilledState == null) {
+                        showOverfillConfirmModal = true
+                    } else {
+                        persistRecord(overfilledState)
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = NeonEmerald)
@@ -590,4 +704,47 @@ fun RefuelLoggingDialog(
             }
         }
     )
+
+    if (showOverfillConfirmModal) {
+        AlertDialog(
+            onDismissRequest = { showOverfillConfirmModal = false },
+            title = { Text("Did the station fill after auto-cutoff?", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(draftAssessment.reason, fontSize = 12.sp, color = TextPrimaryDark)
+                    Text(
+                        "Did the operator keep squeezing the nozzle after auto-cutoff? Marking Yes prevents filler-neck top-off fuel from distorting your calibrated tank capacity and nozzle cutoff profile.",
+                        fontSize = 11.sp,
+                        color = TextSecondaryDark
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = {
+                        showOverfillConfirmModal = false
+                        overfilledState = false
+                        persistRecord(false)
+                    }) {
+                        Text("No · Auto-Cut", color = NeonEmerald, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = {
+                        showOverfillConfirmModal = false
+                        overfilledState = true
+                        persistRecord(true)
+                    }) {
+                        Text("Yes · Overfilled", color = ElectricAmber, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showOverfillConfirmModal = false
+                    persistRecord(null)
+                }) {
+                    Text("Save Unconfirmed", color = TextSecondaryDark)
+                }
+            }
+        )
+    }
 }

@@ -226,53 +226,122 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Calibrated tank capacity for the range estimate (Settings holds it, prefs-backed). */
     fun tankCapacityL(): Double = com.example.di.AppContainer.settingsRepository.tankCapacityL()
 
+    private val _overfillAuditItems =
+        MutableStateFlow<List<com.example.analysis.AutoCutOverfillAuditor.FillAuditItem>>(emptyList())
+    val overfillAuditItems: StateFlow<List<com.example.analysis.AutoCutOverfillAuditor.FillAuditItem>> =
+        _overfillAuditItems
+
+    private val dismissedOverfillPromptIds = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
+
+    private val _pendingOverfillPrompt =
+        MutableStateFlow<com.example.analysis.AutoCutOverfillAuditor.FillAuditItem?>(null)
+    val pendingOverfillPrompt: StateFlow<com.example.analysis.AutoCutOverfillAuditor.FillAuditItem?> =
+        _pendingOverfillPrompt
+
     /**
-     * Closes the brim-to-brim loop: a fuel-log entry whose odometer matches an uncalibrated refuel
-     * event supplies the pump's litres. The implied tank capacity (pump L over level rise) then
-     * re-derives the estimate constant, clamped to a sane tank so one bad receipt cannot poison it.
+     * Audits all past and recent fill-ups for > auto-cutoff overfills and re-derives the active
+     * clean tank capacity strictly from non-overfilled fills.
      */
-    fun calibrateAfterFuelEntry(litres: Double, odoKm: Double?, partial: Boolean) {
-        if (partial || litres <= 0.0) return
-        viewModelScope.launch {
-            val repo = recordingManager.tripRepository
-            val match = repo.refuelEvents().firstOrNull {
-                it.calibratedPumpL == null && (
-                    (odoKm != null && it.odoKm != null && kotlin.math.abs(it.odoKm - odoKm) <= 15.0) ||
-                    (System.currentTimeMillis() - it.tsEndMs <= 48 * 3600 * 1000L)
-                )
-            } ?: return@launch
-            repo.calibrateRefuelEvent(match.idMs, litres)
-            val rise = match.levelAfterPct - match.levelBeforePct
-            if (rise >= 4.0) {
-                val implied = litres / (rise / 100.0)
-                if (implied in 30.0..80.0) {
-                    com.example.di.AppContainer.settingsRepository.setTankCapacityL(implied)
-                }
-            }
+    fun refreshOverfillAuditAndTankCapacity() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runOverfillAuditSync()
         }
     }
 
-    /** Reconciles all uncalibrated refuel events against logged fuel receipts. */
+    private suspend fun runOverfillAuditSync() {
+        val ctx = getApplication<Application>()
+        val logs = fuelLogRepository.entries()
+        val bunks = com.example.data.BunkNozzleStore.getAll(ctx)
+        val events = runCatching { recordingManager.tripRepository.refuelEvents() }.getOrDefault(emptyList())
+        val audited = com.example.analysis.AutoCutOverfillAuditor.auditAll(logs, bunks, events)
+        _overfillAuditItems.value = audited
+        _pendingOverfillPrompt.value = audited.firstOrNull {
+            it.needsUserConfirmation && it.idMs !in dismissedOverfillPromptIds
+        }
+        val cleanCap = com.example.analysis.AutoCutOverfillAuditor.recomputeCleanTankCapacityL(
+            fuelEntries = logs,
+            bunkRecords = bunks,
+            refuelEvents = events
+        )
+        com.example.di.AppContainer.settingsRepository.setTankCapacityL(cleanCap)
+    }
+
+    /**
+     * Records the owner's Yes/No answer on whether the attendant filled even after auto-cutoff
+     * (`true` = Overfilled after auto-cutoff, `false` = Stopped at auto-cutoff, `null` = Clear),
+     * syncing both [FuelLogRepository] and [com.example.data.BunkNozzleStore] and re-deriving tank capacity.
+     */
+    fun setFillOverfillStatus(itemIdMs: Long, overfilled: Boolean?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val existingAudit = _overfillAuditItems.value.firstOrNull {
+                it.idMs == itemIdMs || it.fuelEntryIdMs == itemIdMs || it.bunkRecordIdMs == itemIdMs
+            }
+            val fuelId = existingAudit?.fuelEntryIdMs ?: itemIdMs
+            val bunkId = existingAudit?.bunkRecordIdMs ?: itemIdMs
+            val entry = fuelLogRepository.entries().firstOrNull { it.idMs == fuelId }
+
+            fuelLogRepository.setOverfilledAfterAutoCut(fuelId, overfilled)
+            com.example.data.BunkNozzleStore.setOverfilledAfterAutoCut(
+                context = ctx,
+                idMs = bunkId,
+                odometerKm = existingAudit?.odometerKm ?: entry?.odometerKm,
+                pumpLitres = existingAudit?.pumpLitres ?: entry?.liters,
+                overfilled = overfilled
+            )
+            if (overfilled != null) {
+                dismissedOverfillPromptIds.remove(itemIdMs)
+            }
+            runOverfillAuditSync()
+            triggerImmediateBackup()
+        }
+    }
+
+    fun dismissOverfillPromptForNow(itemIdMs: Long) {
+        dismissedOverfillPromptIds.add(itemIdMs)
+        _pendingOverfillPrompt.value = _overfillAuditItems.value.firstOrNull {
+            it.needsUserConfirmation && it.idMs !in dismissedOverfillPromptIds
+        }
+    }
+
+    /**
+     * Closes the brim-to-brim loop: a fuel-log entry whose odometer matches an uncalibrated refuel
+     * event supplies the pump's litres, then clean tank capacity is re-derived excluding overfills.
+     */
+    fun calibrateAfterFuelEntry(litres: Double, odoKm: Double?, partial: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!partial && litres > 0.0) {
+                val repo = recordingManager.tripRepository
+                val match = repo.refuelEvents().firstOrNull {
+                    it.calibratedPumpL == null && (
+                        (odoKm != null && it.odoKm != null && kotlin.math.abs(it.odoKm - odoKm) <= 15.0) ||
+                        (System.currentTimeMillis() - it.tsEndMs <= 48 * 3600 * 1000L)
+                    )
+                }
+                if (match != null) {
+                    repo.calibrateRefuelEvent(match.idMs, litres)
+                }
+            }
+            runOverfillAuditSync()
+        }
+    }
+
+    /** Reconciles all uncalibrated refuel events against logged fuel receipts and audits overfills. */
     fun reconcileRefuelEventsWithFuelLogs() {
         viewModelScope.launch(Dispatchers.IO) {
             val repo = recordingManager.tripRepository
             val events = repo.refuelEvents().filter { it.calibratedPumpL == null }
-            if (events.isEmpty()) return@launch
-            val logs = fuelLogRepository.entries().filter { !it.partial && it.liters > 0.0 }
-            for (ev in events) {
-                val match = logs.firstOrNull { log ->
-                    (ev.odoKm != null && log.odometerKm != null && kotlin.math.abs(ev.odoKm - log.odometerKm) <= 15.0) ||
-                    (kotlin.math.abs(ev.tsEndMs - log.idMs) <= 48 * 3600 * 1000L)
-                } ?: continue
-                repo.calibrateRefuelEvent(ev.idMs, match.liters)
-                val rise = ev.levelAfterPct - ev.levelBeforePct
-                if (rise >= 4.0) {
-                    val implied = match.liters / (rise / 100.0)
-                    if (implied in 30.0..80.0) {
-                        com.example.di.AppContainer.settingsRepository.setTankCapacityL(implied)
-                    }
+            if (events.isNotEmpty()) {
+                val logs = fuelLogRepository.entries().filter { !it.partial && it.liters > 0.0 }
+                for (ev in events) {
+                    val match = logs.firstOrNull { log ->
+                        (ev.odoKm != null && log.odometerKm != null && kotlin.math.abs(ev.odoKm - log.odometerKm) <= 15.0) ||
+                        (kotlin.math.abs(ev.tsEndMs - log.idMs) <= 48 * 3600 * 1000L)
+                    } ?: continue
+                    repo.calibrateRefuelEvent(ev.idMs, match.liters)
                 }
             }
+            runOverfillAuditSync()
         }
     }
 

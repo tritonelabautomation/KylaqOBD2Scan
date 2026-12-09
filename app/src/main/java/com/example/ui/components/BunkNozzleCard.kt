@@ -40,12 +40,14 @@ import java.util.Locale
 @Composable
 fun BunkNozzleCard(
     onOpenLogger: () -> Unit,
+    externalRefreshKey: Int = 0,
+    onUpdateOverfillStatus: ((Long, Boolean?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var refreshKey by remember { mutableStateOf(0) }
-    val stats = remember(refreshKey) { BunkNozzleStore.statsPerBunkAndNozzle(context) }
-    val records = remember(refreshKey) { BunkNozzleStore.getAll(context) }
+    val stats = remember(refreshKey, externalRefreshKey) { BunkNozzleStore.statsPerBunkAndNozzle(context) }
+    val records = remember(refreshKey, externalRefreshKey) { BunkNozzleStore.getAll(context) }
     var expandedHistory by remember { mutableStateOf(false) }
     var selectedPhotoUri by remember { mutableStateOf<String?>(null) }
 
@@ -220,8 +222,23 @@ fun BunkNozzleCard(
 
                 if (expandedHistory) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        records.take(6).forEach { rec ->
-                            RefuelRecordDetailRow(rec, onPhotoClick = { selectedPhotoUri = it })
+                        records.take(10).forEach { rec ->
+                            val suspected = remember(rec, records) {
+                                com.example.analysis.AutoCutOverfillAuditor.isRecordSuspectedOverfill(rec, records)
+                            }
+                            RefuelRecordDetailRow(
+                                rec = rec,
+                                isSuspectedOverfill = suspected,
+                                onSetOverfill = { flag ->
+                                    if (onUpdateOverfillStatus != null) {
+                                        onUpdateOverfillStatus(rec.idMs, flag)
+                                    } else {
+                                        BunkNozzleStore.setOverfilledAfterAutoCut(context, rec.idMs, rec.odometerKm, rec.pumpLitres, flag)
+                                    }
+                                    refreshKey++
+                                },
+                                onPhotoClick = { selectedPhotoUri = it }
+                            )
                         }
                     }
                 }
@@ -375,6 +392,13 @@ private fun BunkNozzleItemRow(stat: BunkNozzleStat) {
                     )
                 }
             }
+            if (stat.overfillCount > 0) {
+                Text(
+                    text = "${stat.overfillCount} post-cutoff overfill${if (stat.overfillCount > 1) "s" else ""} excluded from cutoff profile",
+                    color = ElectricAmber,
+                    fontSize = 9.sp
+                )
+            }
         }
     }
 }
@@ -382,6 +406,8 @@ private fun BunkNozzleItemRow(stat: BunkNozzleStat) {
 @Composable
 private fun RefuelRecordDetailRow(
     rec: RefuelBunkRecord,
+    isSuspectedOverfill: Boolean,
+    onSetOverfill: (Boolean?) -> Unit,
     onPhotoClick: (String) -> Unit
 ) {
     Surface(
@@ -396,10 +422,11 @@ private fun RefuelRecordDetailRow(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    "${rec.stationName} (${rec.nozzleId}) • ${rec.fuelGrade}",
+                    "${rec.timestampUtc.take(10).ifBlank { "Fill" }} • ${rec.stationName} (${rec.nozzleId}) • ${rec.fuelGrade}",
                     color = TextPrimaryDark,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
                 )
                 Text(
                     String.format(Locale.US, "%.2f L @ ₹%.2f", rec.pumpLitres, rec.pricePerL),
@@ -423,6 +450,69 @@ private fun RefuelRecordDetailRow(
                     color = TextSecondaryDark,
                     fontSize = 10.sp
                 )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                when (rec.overfilledAfterAutoCut) {
+                    false -> {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = NeonEmerald.copy(alpha = 0.15f),
+                            modifier = Modifier.clickable { onSetOverfill(true) }
+                        ) {
+                            Text(
+                                "✓ AUTO-CUTOFF (tap to switch)",
+                                color = NeonEmerald,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    true -> {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = ElectricAmber.copy(alpha = 0.18f),
+                            modifier = Modifier.clickable { onSetOverfill(false) }
+                        ) {
+                            Text(
+                                "⚠ OVERFILLED PAST AUTO-CUT (tap to switch)",
+                                color = ElectricAmber,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    null -> {
+                        Text(
+                            if (isSuspectedOverfill) "⚠ > Auto-cut? Filled after cutoff?" else "Filled after auto-cutoff?",
+                            color = if (isSuspectedOverfill) ElectricAmber else TextSecondaryDark,
+                            fontSize = 9.sp,
+                            fontWeight = if (isSuspectedOverfill) FontWeight.Bold else FontWeight.Normal
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = ElectricAmber.copy(alpha = 0.18f),
+                                modifier = Modifier.clickable { onSetOverfill(true) }
+                            ) {
+                                Text("Yes", color = ElectricAmber, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = NeonEmerald.copy(alpha = 0.16f),
+                                modifier = Modifier.clickable { onSetOverfill(false) }
+                            ) {
+                                Text("No", color = NeonEmerald, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                            }
+                        }
+                    }
+                }
             }
 
             // Photo Badges if present
