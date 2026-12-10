@@ -154,6 +154,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- Receives PackageInstaller.Session confirmation & failure callbacks for in-app updates -->
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />
+
         <!-- Always-On Bluetooth Trigger: wakes up OBD keep-alive when car/adapter Bluetooth connects -->
         <receiver
             android:name=".service.BluetoothStateReceiver"

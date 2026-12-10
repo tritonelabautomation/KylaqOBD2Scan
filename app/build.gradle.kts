@@ -133,11 +133,16 @@ android {
 
   signingConfigs {
     // One stable key for every sideloaded build (see the note at the top of this file).
+    // Enable both v1 (JAR) and v2 (Full APK) signature schemes with the exact same
+    // sideload certificate so archive signature inspection and OEM package installers
+    // work uniformly across all Android versions while preserving in-place upgrades.
     create("sideload") {
       storeFile = sideloadStoreFile
       storePassword = sideloadStorePassword
       keyAlias = sideloadKeyAlias
       keyPassword = sideloadKeyPassword
+      enableV1Signing = true
+      enableV2Signing = true
     }
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"

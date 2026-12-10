@@ -14,6 +14,10 @@ data class UpdateUiState(
     val checking: Boolean = false,
     /** The APK is being fetched. */
     val downloading: Boolean = false,
+    /** The verified APK is being streamed into Android's PackageInstaller.Session. */
+    val installing: Boolean = false,
+    /** Non-error progress hint (e.g. waiting for Android's Update confirmation tap). */
+    val statusHint: String? = null,
     /** 0f..1f, or null while the total size is still unknown (indeterminate bar). */
     val progress: Float? = null,
     val downloadedBytes: Long = 0L,
@@ -31,13 +35,22 @@ data class UpdateUiState(
      * needs one manual reinstall, after which updates install in place forever.
      */
     val signatureMismatch: Boolean = false,
-    /** Human-readable failure (offline, HTTP error, truncated download, checksum mismatch). */
+    /** Human-readable failure (offline, HTTP error, truncated download, installer rejection). */
     val error: String? = null,
     val lastCheckedAtMs: Long = 0L,
-    /** Owner dismissed the launch dialog for this app session; Settings still offers it. */
+    /** Owner dismissed or acted on the launch dialog for this app session; Settings still offers it. */
     val dismissed: Boolean = false
 ) {
-    /** Show the launch dialog only for a verified, actionable, undismissed update. */
+    /**
+     * Show the launch dialog only for a fresh, un-acted-on update. Once a download or
+     * staging session has completed (`stagedFile != null`), never re-pop the modal over
+     * the system PackageInstaller confirmation sheet.
+     */
     val shouldPrompt: Boolean
-        get() = available != null && !dismissed && !downloading && error == null
+        get() = available != null &&
+            !dismissed &&
+            !downloading &&
+            !installing &&
+            stagedFile == null &&
+            error == null
 }

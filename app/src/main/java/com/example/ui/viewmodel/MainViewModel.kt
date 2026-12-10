@@ -2297,6 +2297,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateState = MutableStateFlow(UpdateUiState())
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
 
+    init {
+        val priorDiag = com.example.update.UpdateInstallReceiver.consumePersistedDiagnostic(getApplication())
+        if (!priorDiag.isNullOrBlank()) {
+            _updateState.value = _updateState.value.copy(error = priorDiag)
+        }
+        viewModelScope.launch {
+            com.example.update.UpdateInstallEvents.events.collect { event ->
+                when (event) {
+                    null -> Unit
+                    is com.example.update.UpdateInstallEvents.Event.PendingUserConfirmation -> {
+                        _updateState.value = _updateState.value.copy(
+                            installing = false,
+                            statusHint = "Tap \"Update\" in Android's confirmation sheet to finish installing.",
+                            error = null
+                        )
+                    }
+                    is com.example.update.UpdateInstallEvents.Event.Succeeded -> {
+                        _updateState.value = _updateState.value.copy(
+                            installing = false,
+                            statusHint = "Update installed.",
+                            stagedFile = null,
+                            error = null
+                        )
+                    }
+                    is com.example.update.UpdateInstallEvents.Event.Failed -> {
+                        val report = event.report
+                        _updateState.value = _updateState.value.copy(
+                            installing = false,
+                            statusHint = null,
+                            stagedFile = if (report.shouldDeleteStagedApk) null else _updateState.value.stagedFile,
+                            signatureMismatch = report.isSignatureConflict || _updateState.value.signatureMismatch,
+                            error = report.userMessage
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * Checks the rolling GitHub Release for a newer build.
      * @param auto silent launch check - throttled to AppUpdateFeed.AUTO_CHECK_INTERVAL_MS.
@@ -2305,17 +2344,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun checkForUpdate(auto: Boolean = false) {
         val current = _updateState.value
-        if (current.checking || current.downloading) return
+        if (current.checking || current.downloading || current.installing) return
         val now = System.currentTimeMillis()
         if (auto && !AppUpdateFeed.shouldAutoCheck(settingsRepository.lastUpdateCheckMs(), now)) return
         settingsRepository.setLastUpdateCheckMs(now)
-        _updateState.value = current.copy(checking = true, error = null, upToDate = false, dismissed = false)
+        _updateState.value = current.copy(
+            checking = true,
+            error = null,
+            statusHint = null,
+            upToDate = false,
+            // Manual checks originate on Settings -> App update, so keep the global launch
+            // modal suppressed rather than popping a duplicate dialog over SettingsScreen.
+            dismissed = if (auto) false else true
+        )
         viewModelScope.launch {
             val installed = updateManager.installedVersionCode()
             val feed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { updateManager.fetchFeed() }.getOrNull()
             }
             val newer = AppUpdateFeed.isNewerThan(feed, installed)
+            if (feed != null && !newer) {
+                com.example.update.UpdateInstallReceiver.clearPersistedDiagnostic(getApplication())
+            }
             _updateState.value = _updateState.value.copy(
                 checking = false,
                 lastCheckedAtMs = System.currentTimeMillis(),
@@ -2333,14 +2383,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Fetches the new APK in the background, then verifies its published SHA-256. */
     fun downloadUpdate() {
         val info: AppUpdateInfo = _updateState.value.available ?: return
-        if (_updateState.value.downloading) return
+        if (_updateState.value.downloading || _updateState.value.installing) return
         _updateState.value = _updateState.value.copy(
             downloading = true,
+            installing = false,
+            dismissed = true,
+            statusHint = null,
             error = null,
             progress = null,
             downloadedBytes = 0L,
-            totalBytes = info.sizeBytes,
-            stagedFile = null
+            totalBytes = info.sizeBytes
         )
         viewModelScope.launch {
             var lastPercent = -1
@@ -2379,6 +2431,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { e ->
                 _updateState.value = _updateState.value.copy(
                     downloading = false,
+                    installing = false,
                     progress = null,
                     stagedFile = null,
                     error = e.message ?: "Download failed"
@@ -2387,9 +2440,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Hands the verified APK to Android's package installer (one system confirmation). */
+    /** Streams the verified APK into Android's PackageInstaller.Session off the main thread. */
     fun installUpdate() {
         val apk = _updateState.value.stagedFile ?: return
+        if (_updateState.value.installing) return
         if (!updateManager.canRequestPackageInstalls()) {
             _updateState.value = _updateState.value.copy(
                 error = "Android blocks installs from this app until you allow " +
@@ -2398,13 +2452,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             updateManager.openInstallPermissionSettings()
             return
         }
+        val targetVc = _updateState.value.available?.versionCode ?: 0
+        _updateState.value = _updateState.value.copy(
+            installing = true,
+            dismissed = true,
+            statusHint = "Staging verified APK into Android PackageInstaller…",
+            error = null
+        )
+        viewModelScope.launch {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { updateManager.install(apk, targetVc) }
+            }
+            result.onFailure { e ->
+                _updateState.value = _updateState.value.copy(
+                    installing = false,
+                    statusHint = null,
+                    error = e.message ?: "Could not open the installer: ${e.javaClass.simpleName}"
+                )
+            }
+        }
+    }
+
+    /** Fallback FileProvider ACTION_VIEW installer if an OEM ROM blocks PackageInstaller.Session. */
+    fun installUpdateAlternate() {
+        val apk = _updateState.value.stagedFile ?: return
+        if (!updateManager.canRequestPackageInstalls()) {
+            _updateState.value = _updateState.value.copy(
+                error = "Allow \"Install unknown apps\" first - opening that screen now."
+            )
+            updateManager.openInstallPermissionSettings()
+            return
+        }
         try {
-            updateManager.install(apk)
+            _updateState.value = _updateState.value.copy(
+                statusHint = "Opened Android's file installer — tap Update there.",
+                error = null
+            )
+            updateManager.installViaLegacyViewIntent(apk)
         } catch (e: Exception) {
             _updateState.value = _updateState.value.copy(
-                error = "Could not open the installer: ${e.message ?: e.javaClass.simpleName}"
+                error = "Alternate installer failed: ${e.message ?: e.javaClass.simpleName}"
             )
         }
+    }
+
+    /** Opens the direct GitHub Release `.apk` URL in the phone's default browser. */
+    fun openUpdateInBrowser() {
+        val url = _updateState.value.available?.apkUrl ?: com.example.BuildConfig.UPDATE_APK_URL
+        runCatching { updateManager.openApkDownloadInBrowser(url) }
+            .onFailure { e ->
+                _updateState.value = _updateState.value.copy(
+                    error = "Could not open browser: ${e.message ?: e.javaClass.simpleName}"
+                )
+            }
     }
 
     /** Owner dismissed the launch prompt for this app session; Settings still offers it. */

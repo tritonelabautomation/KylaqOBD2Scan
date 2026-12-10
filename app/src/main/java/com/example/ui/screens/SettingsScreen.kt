@@ -1514,8 +1514,33 @@ fun SettingsScreen(
                         )
                     }
 
+                    if (updateState.installing) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .testTag("update_installing_progress"),
+                            color = NeonEmerald
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = updateState.statusHint
+                                ?: "Staging verified APK into Android PackageInstaller…",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (!updateState.statusHint.isNullOrBlank() && updateState.error == null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = updateState.statusHint ?: "",
+                            fontSize = 11.sp,
+                            color = NeonEmerald
+                        )
+                    }
+
                     updateState.available?.let { info ->
-                        if (!updateState.downloading) {
+                        if (!updateState.downloading && !updateState.installing) {
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = "New build available: " + info.buildLabel() +
@@ -1541,24 +1566,26 @@ fun SettingsScreen(
                             if (provenance.isNotBlank()) {
                                 Text(text = provenance, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Button(
-                                onClick = { viewModel.downloadUpdate() },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(40.dp)
-                                    .testTag("btn_update_download"),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = NeonEmerald)
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.Black)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Download & install", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            if (updateState.stagedFile == null) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Button(
+                                    onClick = { viewModel.downloadUpdate() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp)
+                                        .testTag("btn_update_download"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = NeonEmerald)
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.Black)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Download & install", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
                             }
                         }
                     }
 
-                    if (updateState.stagedFile != null && !updateState.downloading) {
+                    if (updateState.stagedFile != null && !updateState.downloading && !updateState.installing) {
                         Spacer(modifier = Modifier.height(10.dp))
                         if (updateState.signatureMismatch) {
                             Text(
@@ -1594,6 +1621,30 @@ fun SettingsScreen(
                             ) {
                                 Text("Install now", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.installUpdateAlternate() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("btn_update_install_alternate"),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Try alternate installer", fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.openUpdateInBrowser() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("btn_update_open_browser"),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Download in Browser", fontSize = 11.sp)
+                                }
+                            }
                         }
                     }
 
@@ -1612,12 +1663,24 @@ fun SettingsScreen(
                     updateState.error?.let { message ->
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(text = message, fontSize = 11.sp, color = WarningRed)
+                        if (updateState.stagedFile == null) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = { viewModel.openUpdateInBrowser() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("btn_update_error_browser"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Download APK directly in Browser", fontSize = 12.sp)
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedButton(
                         onClick = { viewModel.checkForUpdate(auto = false) },
-                        enabled = !updateState.checking && !updateState.downloading,
+                        enabled = !updateState.checking && !updateState.downloading && !updateState.installing,
                         modifier = Modifier.testTag("btn_check_update"),
                         shape = RoundedCornerShape(10.dp)
                     ) {

@@ -212,9 +212,10 @@ class MainActivity : ComponentActivity() {
                 runCatching { manager.openInstallPermissionSettings() }
                 return@launch
             }
-            onState("Handing the APK to the system installer - confirm there.")
-            runCatching { manager.install(apk) }
-                .onFailure { onState("Installer could not start: ${it.message ?: "unknown error"}") }
+            onState("Staging verified APK into Android PackageInstaller - confirm Update when prompted.")
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { manager.install(apk, info.versionCode) }
+            }.onFailure { onState("Installer could not start: ${it.message ?: "unknown error"}") }
         }
     }
 
@@ -405,7 +406,7 @@ fun MainApp(viewModel: MainViewModel) {
     // ── In-app updater prompt (owner 2026-09-16) ────────────────────────────────────
     val updateState by viewModel.updateState.collectAsState()
 
-    if (updateState.shouldPrompt) {
+    if (updateState.shouldPrompt && currentRoute != Screen.Settings.route) {
         AlertDialog(
             onDismissRequest = { viewModel.dismissUpdatePrompt() },
             modifier = Modifier.testTag("dialog_app_update"),

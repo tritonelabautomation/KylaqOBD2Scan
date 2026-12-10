@@ -364,6 +364,10 @@ jobs:
             sleep 3
           done
 
+          # Remove legacy Nov 2026 KylaqOBD2Scan.zip asset if still present so manual browser
+          # downloads never pick an outdated ZIP over KylaqOBD2Scan.apk.
+          gh release delete-asset latest KylaqOBD2Scan.zip --yes >/dev/null 2>&1 || true
+
           for i in 1 2 3; do
             gh release edit latest \
               --target "$GITHUB_SHA" \
