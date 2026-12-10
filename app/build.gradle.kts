@@ -129,20 +129,22 @@ android {
     // Auto crash → GitHub Issues (optional, empty = disabled, still local + Drive)
     buildConfigField("String", "CRASH_REPORT_TOKEN", "\"${crashReportToken}\"")
     buildConfigField("String", "CRASH_REPORT_REPO", "\"${updateRepoSlug}\"")
+
+    ndk {
+      // Physical ARM Android phones (64-bit & 32-bit). Drops ~38 MB of unused x86/x86_64
+      // PC-emulator ML Kit OCR native binaries that bloated the sideload APK to 75 MB and
+      // caused Play Protect's 120s cloud verification upload to time out on 4G+/VPN links.
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    }
   }
 
   signingConfigs {
     // One stable key for every sideloaded build (see the note at the top of this file).
-    // Enable both v1 (JAR) and v2 (Full APK) signature schemes with the exact same
-    // sideload certificate so archive signature inspection and OEM package installers
-    // work uniformly across all Android versions while preserving in-place upgrades.
     create("sideload") {
       storeFile = sideloadStoreFile
       storePassword = sideloadStorePassword
       keyAlias = sideloadKeyAlias
       keyPassword = sideloadKeyPassword
-      enableV1Signing = true
-      enableV2Signing = true
     }
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
@@ -179,6 +181,15 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+  }
+
+  packaging {
+    jniLibs {
+      // DEFLATE-compress native .so libraries inside the APK (shrinks sideload APK from
+      // ~75 MB down to ~27 MB for fast download & Play Protect verification, and avoids
+      // uncompressed ELF alignment issues across 4 KB and 16 KB page-size kernels).
+      useLegacyPackaging = true
+    }
   }
 
   testOptions { unitTests { isIncludeAndroidResources = true } }

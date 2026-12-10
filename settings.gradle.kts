@@ -24,4 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "OBD Research Logger"
 
-include(":app")
+include(":app", ":updater")

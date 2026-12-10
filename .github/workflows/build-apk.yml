@@ -61,12 +61,12 @@ jobs:
         run: |
           set -o pipefail
           set +e
-          gradle testDebugUnitTest -PciExcludeRobolectric=1 --stacktrace --continue 2>&1 | tee /tmp/unit-tests.log
+          gradle :app:testDebugUnitTest -PciExcludeRobolectric=1 -Pksp.incremental=false --stacktrace --continue 2>&1 | tee /tmp/unit-tests.log
           STATUS=$?
           if [ $STATUS -ne 0 ] && grep -q "ApplicationManager.getApplication() is null" /tmp/unit-tests.log; then
-            echo "KSP2 worker-init NPE flake detected - stopping daemon and retrying with ksp.incremental=false..."
+            echo "KSP2 worker-init NPE flake detected - stopping daemon and retrying with --no-daemon..."
             gradle --stop || true
-            gradle testDebugUnitTest -PciExcludeRobolectric=1 --stacktrace --continue -Pksp.incremental=false --no-daemon 2>&1 | tee /tmp/unit-tests.log
+            gradle :app:testDebugUnitTest -PciExcludeRobolectric=1 -Pksp.incremental=false --stacktrace --continue --no-daemon 2>&1 | tee /tmp/unit-tests.log
             STATUS=$?
           fi
           exit $STATUS
@@ -207,15 +207,27 @@ jobs:
         run: |
           set -o pipefail
           set +e
-          gradle assembleDebug --stacktrace 2>&1 | tee /tmp/build.log
+          gradle :app:assembleDebug :updater:assembleDebug -Pksp.incremental=false --stacktrace 2>&1 | tee /tmp/build.log
           STATUS=$?
           if [ $STATUS -ne 0 ] && grep -q "ApplicationManager.getApplication() is null" /tmp/build.log; then
-            echo "KSP2 worker-init NPE flake detected - stopping daemon and retrying with ksp.incremental=false..."
+            echo "KSP2 worker-init NPE flake detected - stopping daemon and retrying with --no-daemon..."
             gradle --stop || true
-            gradle assembleDebug --stacktrace -Pksp.incremental=false --no-daemon 2>&1 | tee /tmp/build.log
+            gradle :app:assembleDebug :updater:assembleDebug -Pksp.incremental=false --stacktrace --no-daemon 2>&1 | tee /tmp/build.log
             STATUS=$?
           fi
           exit $STATUS
+
+      - name: Verify APK signature & slim payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -1)"
+          for APK_CHECK in "app/build/outputs/apk/debug/app-debug.apk" "updater/build/outputs/apk/debug/updater-debug.apk"; do
+            ls -lh "$APK_CHECK"
+            if [ -n "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --verbose --print-certs "$APK_CHECK"
+            fi
+          done
 
       # Preserve concise diagnostics in check annotations when the log storage host is
       # unreachable. Do not include the full environment or unfiltered build output.
@@ -295,9 +307,11 @@ jobs:
         run: |
           set -euo pipefail
           APK="$(ls app/build/outputs/apk/debug/*.apk | head -1)"
+          UPDATER_APK="$(ls updater/build/outputs/apk/debug/*.apk | head -1)"
           SHA256="$(sha256sum "$APK" | cut -d' ' -f1)"
           SIZE="$(stat -c%s "$APK")"
           cp "$APK" /tmp/KylaqOBD2Scan.apk
+          cp "$UPDATER_APK" /tmp/KylaqUpdater.apk
 
           # A commit subject can contain quotes and backslashes, so it travels through
           # the environment and is JSON-encoded by python instead of being interpolated.
@@ -359,7 +373,7 @@ jobs:
           done
 
           for i in 1 2 3 4 5; do
-            gh release upload latest /tmp/KylaqOBD2Scan.apk /tmp/latest.json --clobber \
+            gh release upload latest /tmp/KylaqOBD2Scan.apk /tmp/KylaqUpdater.apk /tmp/latest.json --clobber \
               && break || echo "Retry $i uploading release assets..."
             sleep 3
           done
