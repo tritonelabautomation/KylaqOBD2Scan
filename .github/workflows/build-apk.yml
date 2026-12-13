@@ -32,7 +32,9 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Run unit tests
-        run: gradle testDebugUnitTest --stacktrace
+        # --no-daemon avoids the KSP (Room processor) "ApplicationManager.getApplication() is null"
+        # crash that occurs when kspDebug and kspDebugUnitTest run concurrently under the daemon.
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
 
       - name: Report commit status
         if: always()
@@ -75,7 +77,7 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       # Extract actual evaluated version metadata from the built APK using aapt.
       # This is the only reliable way to get the evaluated versionName and versionCode
