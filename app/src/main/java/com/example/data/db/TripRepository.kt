@@ -30,6 +30,12 @@ class TripRepository(context: Context) {
     private val ruleBasedEngine: AiAnalysisEngine = RuleBasedAnalysisEngine()
 
     val allTripsFlow: Flow<List<TripEntity>> = tripDao.getAllTripsFlow()
+    /**
+     * Ledger view: only the consolidated master trips are surfaced. Child "legs" that were
+     * merged into a master run carry a non-null [TripEntity.mergedIntoId]; they are hidden so
+     * the list shows a single "Merged Run" instead of every individual leg.
+     */
+    val masterTripsFlow: Flow<List<TripEntity>> = tripDao.getMasterTripsFlow()
     val allVehiclesFlow: Flow<List<VehicleEntity>> = newEntitiesDao.getAllVehicles()
     val protocolTestResultsFlow: Flow<List<ProtocolTestResultEntity>> = newEntitiesDao.getProtocolTestResults()
     val dtcRecordsFlow: Flow<List<DtcRecordEntity>> = newEntitiesDao.getDtcRecords()
@@ -175,6 +181,40 @@ class TripRepository(context: Context) {
         rawLogDao.deleteAllRawLogs()
         eventDao.deleteAllEvents()
         aiAnalysisDao.deleteAllAnalyses()
+    }
+
+    /**
+     * Marks a child trip as merged into [masterId]. When [masterId] is null the trip is restored
+     * to a standalone (un-merged) master. Merged child legs are then hidden from the ledger
+     * because their [TripEntity.mergedIntoId] is non-null.
+     */
+    suspend fun setMergedInto(tripId: String, masterId: String?) = withContext(Dispatchers.IO) {
+        val trip = tripDao.getTripById(tripId) ?: return@withContext
+        tripDao.updateTrip(trip.copy(mergedIntoId = masterId))
+    }
+
+    /**
+     * Consolidates [childIds] into [masterId], producing a single "Merged Run". Each child leg is
+     * tagged with mergedIntoId = masterId so the ledger only shows the master.
+     */
+    suspend fun mergeTripsIntoMaster(masterId: String, childIds: List<String>) = withContext(Dispatchers.IO) {
+        childIds.filter { it != masterId }.forEach { childId ->
+            val child = tripDao.getTripById(childId) ?: return@forEach
+            tripDao.updateTrip(child.copy(mergedIntoId = masterId))
+        }
+    }
+
+    /**
+     * Computes a human readable odometer delta string, e.g.
+     * "ODO: Start 12,345.6 km -> End 12,401.2 km (Δ +55.6 km)".
+     * Returns null when odometer data is incomplete.
+     */
+    fun formatOdometerDelta(startKm: Double?, endKm: Double?): String? {
+        if (startKm == null || endKm == null) return null
+        val delta = endKm - startKm
+        val sign = if (delta >= 0) "+" else "-"
+        val abs = kotlin.math.abs(delta)
+        return "ODO: Start ${String.format(Locale.US, "%,.1f", startKm)} km -> End ${String.format(Locale.US, "%,.1f", endKm)} km (Δ $sign${String.format(Locale.US, "%,.1f", abs)} km)"
     }
 
     suspend fun getStorageStats(): StorageStats = withContext(Dispatchers.IO) {

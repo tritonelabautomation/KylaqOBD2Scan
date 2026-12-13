@@ -12,6 +12,13 @@ interface TripDao {
     @Query("SELECT * FROM trips ORDER BY startTimestamp DESC")
     suspend fun getAllTrips(): List<TripEntity>
 
+    /**
+     * Returns only the visible "master" trips — child legs that were merged into another
+     * run (mergedIntoId != null) are excluded, leaving the single consolidated "Merged Run".
+     */
+    @Query("SELECT * FROM trips WHERE mergedIntoId IS NULL ORDER BY startTimestamp DESC")
+    fun getMasterTripsFlow(): Flow<List<TripEntity>>
+
     @Query("SELECT * FROM trips WHERE id = :tripId LIMIT 1")
     suspend fun getTripById(tripId: String): TripEntity?
 

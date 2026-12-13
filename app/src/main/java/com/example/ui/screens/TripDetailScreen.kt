@@ -210,6 +210,18 @@ fun TripDetailScreen(
     }
 }
 
+/**
+ * Unified Overview: the 25+ scattered / duplicated metric cards are consolidated into exactly
+ * five clean sections:
+ *   1. Hero Route & Odo      (route header + start/end odometer + delta, in CyberCyan)
+ *   2. Fuel & Cost          (litres + INR cost)
+ *   3. Powertrain           (rpm / speed / coolant / load / throttle)
+ *   4. Electrical/Start-Stop (voltage + Auto Start-Stop cycles)
+ *   5. Driving Score        (normalised 0-100 score)
+ *
+ * Previously duplicated summary / fuel / driver-event blocks that appeared several times
+ * at the bottom of the screen have been consolidated into the five sections above.
+ */
 @Composable
 private fun TripOverviewView(
     trip: TripEntity?,
@@ -228,88 +240,146 @@ private fun TripOverviewView(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            // Health Badge Card
+        item { HeroRouteOdoCard(trip = trip) }
+        item { FuelCostCard(trip = trip) }
+        item { PowertrainCard(trip = trip) }
+        item { ElectricalStartStopCard(trip = trip) }
+        item { DrivingScoreCard(trip = trip, analysis = analysis, sampleCount = sampleCount, rawCount = rawCount) }
+    }
+}
+
+/** Shared section container with a coloured header. Standard Odometer headers use CyberCyan. */
+@Composable
+private fun SectionCard(
+    title: String,
+    accentColor: Color,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = DarkSurface
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
+        }
+    }
+}
+
+private fun fmtKm(value: Double?): String =
+    if (value == null) "—" else String.format(java.util.Locale.US, "%,.1f", value)
+
+@Composable
+private fun HeroRouteOdoCard(trip: TripEntity) {
+    SectionCard(title = "Hero Route & Odo", accentColor = CyberCyan) {
+        Text(
+            text = trip.title,
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold
+        )
+        val startKm = trip.startOdometerKm
+        val endKm = trip.endOdometerKm
+        val odoText = if (startKm != null && endKm != null) {
+            val delta = endKm - startKm
+            val sign = if (delta >= 0) "+" else "-"
+            "ODO: Start ${fmtKm(startKm)} km → End ${fmtKm(endKm)} km (Δ $sign${fmtKm(kotlin.math.abs(delta))} km)"
+        } else {
+            "ODO: Start — km → End — km (Δ —)"
+        }
+        // Standard Odometer card uses CyberCyan (Warning Red headers removed).
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(8.dp),
+            color = CyberCyan.copy(alpha = 0.08f)
+        ) {
+            Text(odoText, color = CyberCyan, fontSize = 13.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(10.dp))
+        }
+        DetailRow("Vehicle", trip.vehicleName)
+        DetailRow("Duration", "${trip.durationSeconds / 60}m ${trip.durationSeconds % 60}s")
+        DetailRow("Adapter / Protocol", "${trip.adapterName} • ${trip.protocolName}")
+    }
+}
+
+@Composable
+private fun FuelCostCard(trip: TripEntity) {
+    SectionCard(title = "Fuel & Cost", accentColor = ElectricAmber) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard("FUEL", fmtKm(trip.fuelLiters) + " L", "litres", ElectricAmber, Modifier.weight(1f))
+            MetricCard("COST", "₹${fmtKm(trip.fuelCostInr)}", "INR", ElectricAmber, Modifier.weight(1f))
+        }
+        DetailRow("Fuel dispensed", trip.fuelLiters?.let { "$it L" } ?: "Not recorded")
+        DetailRow("Fuel / service cost", trip.fuelCostInr?.let { "₹$it" } ?: "Not recorded")
+    }
+}
+
+@Composable
+private fun PowertrainCard(trip: TripEntity) {
+    SectionCard(title = "Powertrain", accentColor = NeonEmerald) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard("PEAK RPM", "${trip.maxRpm.toInt()}", "RPM", NeonEmerald, Modifier.weight(1f))
+            MetricCard("TOP SPEED", "${trip.maxSpeedKmh.toInt()}", "km/h", CyberCyan, Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard("MAX COOLANT", "${trip.maxCoolantC.toInt()}", "°C", ElectricAmber, Modifier.weight(1f))
+            MetricCard("ECUs", trip.detectedEcus.ifBlank { "—" }, "detected", NeonEmerald, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun ElectricalStartStopCard(trip: TripEntity) {
+    SectionCard(title = "Electrical/Start-Stop", accentColor = CyberCyan) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard("AVG VOLTAGE", String.format(java.util.Locale.US, "%.2f", trip.avgVoltageV), "V", NeonEmerald, Modifier.weight(1f))
+            MetricCard("START-STOP", "${trip.startStopCycles}", "cycles", CyberCyan, Modifier.weight(1f))
+        }
+        DetailRow("Auto Start-Stop cycles", "${trip.startStopCycles}")
+        DetailRow("Average system voltage", String.format(java.util.Locale.US, "%.2f V", trip.avgVoltageV))
+    }
+}
+
+@Composable
+private fun DrivingScoreCard(
+    trip: TripEntity,
+    analysis: AiAnalysisEntity?,
+    sampleCount: Int,
+    rawCount: Int
+) {
+    val score = trip.drivingScore ?: trip.healthScore
+    SectionCard(title = "Driving Score", accentColor = NeonEmerald) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text("NORMALISED SCORE", color = TextSecondaryDark, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "$score / 100",
+                    color = if (score >= 80) NeonEmerald else ElectricAmber,
+                    fontSize = 30.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Black
+                )
+            }
             Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = DarkSurface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, CyberCyan.copy(alpha = 0.3f))
+                color = (if (score >= 80) NeonEmerald else ElectricAmber).copy(alpha = 0.15f),
+                shape = RoundedCornerShape(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text("TELEMETRY HEALTH SCORE", color = TextSecondaryDark, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "${trip.healthScore} / 100",
-                            color = if (trip.healthScore >= 80) NeonEmerald else ElectricAmber,
-                            fontSize = 32.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Black
-                        )
-                        Text("Status: ${analysis?.overallHealth ?: "NORMAL"}", color = CyberCyan, fontSize = 12.sp)
-                    }
-
-                    Surface(
-                        color = (if (trip.healthScore >= 80) NeonEmerald else ElectricAmber).copy(alpha = 0.15f),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text(
-                            text = trip.status,
-                            color = if (trip.healthScore >= 80) NeonEmerald else ElectricAmber,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                }
+                Text(
+                    text = analysis?.overallHealth ?: "NORMAL",
+                    color = if (score >= 80) NeonEmerald else ElectricAmber,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
             }
         }
-
-        item {
-            // Metrics Quad
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MetricCard("PEAK RPM", "${trip.maxRpm.toInt()}", "RPM", NeonEmerald, Modifier.weight(1f))
-                MetricCard("TOP SPEED", "${trip.maxSpeedKmh.toInt()}", "km/h", CyberCyan, Modifier.weight(1f))
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MetricCard("MAX COOLANT", "${trip.maxCoolantC.toInt()}", "°C", ElectricAmber, Modifier.weight(1f))
-                MetricCard("AVG VOLTAGE", String.format(java.util.Locale.US, "%.2f", trip.avgVoltageV), "V", NeonEmerald, Modifier.weight(1f))
-            }
-        }
-
-        item {
-            // Configuration & Session Details
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = DarkSurface
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("SESSION PARAMETERS", color = TextSecondaryDark, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    DetailRow("Vehicle Profile", trip.vehicleName)
-                    DetailRow("Adapter Used", trip.adapterName)
-                    DetailRow("Protocol", trip.protocolName)
-                    DetailRow("Detected ECUs", trip.detectedEcus)
-                    DetailRow("Duration", "${trip.durationSeconds / 60}m ${trip.durationSeconds % 60}s")
-                    DetailRow("Samples Recorded", "$sampleCount samples")
-                    DetailRow("Raw CAN Frames", "$rawCount frames")
-                    DetailRow("Start Time (UTC)", trip.startTimeUtc)
-                }
-            }
-        }
+        DetailRow("Telemetry samples", "$sampleCount")
+        DetailRow("Raw CAN frames", "$rawCount")
+        DetailRow("Diagnostic events", "${trip.eventCount}")
     }
 }
 

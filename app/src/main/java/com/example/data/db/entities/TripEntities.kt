@@ -36,7 +36,23 @@ data class TripEntity(
     val avgVoltageV: Double = 0.0,
     val detectedEcus: String = "7E8", // Comma-separated CAN IDs e.g. "7E8, 7E9"
     val healthScore: Int = 100, // 0-100 score
-    val notes: String = ""
+    val notes: String = "",
+
+    // --- Ledger / merge / odometer fields (added v1.0.885) ---
+    /** When non-null, this trip is a child "leg" merged into the master trip with this id. */
+    val mergedIntoId: String? = null,
+    /** Odometer reading (km) at trip start. */
+    val startOdometerKm: Double? = null,
+    /** Odometer reading (km) at trip end. */
+    val endOdometerKm: Double? = null,
+    /** Fuel dispensed during the trip, in litres. */
+    val fuelLiters: Double? = null,
+    /** Fuel / service cost incurred, in INR. */
+    val fuelCostInr: Double? = null,
+    /** Number of Auto Start-Stop (S&S) cycles observed. */
+    val startStopCycles: Int = 0,
+    /** Normalised driving score 0-100 (derived). */
+    val drivingScore: Int? = null
 )
 
 /**

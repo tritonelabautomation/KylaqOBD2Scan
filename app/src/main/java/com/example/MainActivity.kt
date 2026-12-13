@@ -45,6 +45,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
     object CarDoctor : Screen("car_doctor", "AI Doctor", Icons.Default.HealthAndSafety)
     object DrivingDashboard : Screen("driving_hud", "Auto HUD", Icons.Default.DirectionsCar)
     object Recordings : Screen("recordings", "Trips", Icons.Default.Folder)
+    object TripsLedger : Screen("trips_ledger", "Ledger", Icons.Default.ReceiptLong)
     object RawMonitor : Screen("raw_monitor", "Raw Monitor", Icons.Default.FormatListBulleted)
     object Console : Screen("console", "Console", Icons.Default.Terminal)
     object Garage : Screen("garage", "Garage", Icons.Default.Garage)
@@ -124,6 +125,7 @@ fun MainApp(viewModel: MainViewModel) {
         Screen.Garage,
         Screen.CarDoctor,
         Screen.Recordings,
+        Screen.TripsLedger,
         Screen.RawMonitor,
         Screen.Console
     )
@@ -333,6 +335,16 @@ fun MainApp(viewModel: MainViewModel) {
                     },
                     onBack = { navController.popBackStack() }
                     
+                )
+            }
+
+            composable(Screen.TripsLedger.route) {
+                TripsScreen(
+                    viewModel = viewModel,
+                    onNavigateToTripDetail = { tripId ->
+                        navController.navigate(Screen.TripDetail.createRoute(tripId))
+                    },
+                    onBack = { navController.popBackStack() }
                 )
             }
 

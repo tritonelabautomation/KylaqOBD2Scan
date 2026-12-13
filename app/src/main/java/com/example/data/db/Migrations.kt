@@ -213,3 +213,19 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
         )
     }
 }
+
+/**
+ * Migration 8 -> 9: introduces the trip "ledger" fields used by the Trips ledger,
+ * the merged-run consolidation, and per-trip odometer / fuel / start-stop tracking.
+ */
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `mergedIntoId` TEXT")
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `startOdometerKm` REAL")
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `endOdometerKm` REAL")
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `fuelLiters` REAL")
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `fuelCostInr` REAL")
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `startStopCycles` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `drivingScore` INTEGER")
+    }
+}

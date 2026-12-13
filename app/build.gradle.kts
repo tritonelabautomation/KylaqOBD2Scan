@@ -43,7 +43,7 @@ android {
     minSdk = 24
     targetSdk = 36
     versionCode = computedVersionCode
-    versionName = "1.0.0"
+    versionName = "1.0.885"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "GIT_COMMIT", "\"${gitCommit}\"")
     buildConfigField("String", "GIT_COMMIT_COUNT", "\"${gitCommitCount}\"")
