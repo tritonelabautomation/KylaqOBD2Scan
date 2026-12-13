@@ -32,10 +32,10 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Run unit tests
-        # KSP (Room processor) crashes with "ApplicationManager.getApplication() is null" when
-        # kspDebug and kspDebugUnitTest run concurrently (they race on KSP's static IntelliJ
-        # ApplicationManager). Serializing Gradle workers avoids the race.
-        run: gradle testDebugUnitTest --no-daemon -Dorg.gradle.workers.max=1 --stacktrace
+        # KSP (Room/Moshi processor) crashes with "ApplicationManager.getApplication() is null"
+        # on the test source set. Disable the configuration cache (a known KSP incompatibility)
+        # and run without the daemon to keep the IntelliJ platform initialised.
+        run: gradle testDebugUnitTest --no-daemon --no-configuration-cache --stacktrace
 
       - name: Report commit status
         if: always()
