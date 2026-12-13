@@ -32,11 +32,13 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Run unit tests
-        # The test source set has no Room/Moshi-annotated code, so KSP is not needed there.
-        # Running KSP on the test variant crashes with "ApplicationManager.getApplication()
-        # is null" (KSP IntelliJ-platform init race), so we skip the test-variant KSP task
-        # and let tests compile against the already-generated main (kspDebug) outputs.
-        run: gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon --stacktrace
+        # Two KSP fixes:
+        #  1) workers.max=1 avoids the KSP "ApplicationManager.getApplication() is null" race
+        #     in the main (kspDebug) KSP task.
+        #  2) The test source set has no Room/Moshi-annotated code, so the test-variant KSP
+        #     task (kspDebugUnitTest) is unnecessary and crashes with that same error; we skip
+        #     it and let tests compile against the already-generated main outputs.
+        run: gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon -Dorg.gradle.workers.max=1 --stacktrace
 
       - name: Report commit status
         if: always()
@@ -79,7 +81,9 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        # workers.max=1 avoids the KSP (Room/Moshi) "ApplicationManager.getApplication() is null"
+        # crash, which is a worker-concurrency race in the KSP IntelliJ platform init.
+        run: gradle assembleDebug --no-daemon -Dorg.gradle.workers.max=1 --stacktrace
 
       # Extract actual evaluated version metadata from the built APK using aapt.
       # This is the only reliable way to get the evaluated versionName and versionCode
