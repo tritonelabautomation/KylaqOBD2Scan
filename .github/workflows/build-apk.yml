@@ -32,10 +32,11 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Run unit tests
-        # KSP (Room/Moshi processor) crashes with "ApplicationManager.getApplication() is null"
-        # on the test source set. Disable the configuration cache (a known KSP incompatibility)
-        # and run without the daemon to keep the IntelliJ platform initialised.
-        run: gradle testDebugUnitTest --no-daemon --no-configuration-cache --stacktrace
+        # The test source set has no Room/Moshi-annotated code, so KSP is not needed there.
+        # Running KSP on the test variant crashes with "ApplicationManager.getApplication()
+        # is null" (KSP IntelliJ-platform init race), so we skip the test-variant KSP task
+        # and let tests compile against the already-generated main (kspDebug) outputs.
+        run: gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon --stacktrace
 
       - name: Report commit status
         if: always()
