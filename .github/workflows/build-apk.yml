@@ -58,8 +58,12 @@ jobs:
                       msg = (p[0].get('message') or (p[0].text or '')).strip().replace('\n', ' ')[:240]
                       print(f"::error::{tc.get('classname')}.{tc.get('name')}: {msg}")
           PY
+          echo "===== KOTLIN COMPILE ERRORS (e: lines) ====="
+          grep -E "^e: " /tmp/ut.log | head -60 | sed 's/^/::error::/'
+          echo "===== WHAT WENT WRONG ====="
+          awk '/What went wrong/{f=1} f{print} /^BUILD (FAILED|SUCCESSFUL)/{if(f)exit}' /tmp/ut.log | head -50 | sed 's/^/::error::/'
           echo "===== GRADLE ERRORS ====="
-          grep -E "What went wrong|Task :app:.*FAILED|e: .*error|Execution failed|BUILD FAILED|Could not resolve|Exception in thread|FAILED" /tmp/ut.log | head -40 | sed 's/^/::error::/'
+          grep -E "What went wrong|Task :app:.*FAILED|Execution failed|BUILD FAILED|Could not resolve|Exception in thread" /tmp/ut.log | head -40 | sed 's/^/::error::/'
           exit $RC
 
       - name: Report commit status
