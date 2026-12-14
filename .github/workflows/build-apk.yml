@@ -38,32 +38,29 @@ jobs:
         #  2) The test source set has no Room/Moshi-annotated code, so the test-variant KSP
         #     task (kspDebugUnitTest) is unnecessary and crashes with that same error; we skip
         #     it and let tests compile against the already-generated main outputs.
-        run: gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon -Dorg.gradle.workers.max=1 --stacktrace
-
-      # Surface failing tests as check-run annotations (readable via the Checks API even when
-      # the raw step log blob is unavailable).
-      - name: Surface failing tests
-        if: always()
         run: |
+          set +e
+          gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon -Dorg.gradle.workers.max=1 --stacktrace > /tmp/ut.log 2>&1
+          RC=$?
+          echo "===== TAIL OF GRADLE LOG ====="
+          tail -n 80 /tmp/ut.log
+          echo "===== FAILING TESTS (XML) ====="
           python3 - <<'PY'
           import glob, xml.etree.ElementTree as ET
-          files = glob.glob('app/build/test-results/testDebugUnitTest/*.xml')
-          count = 0
-          for f in files:
+          for f in glob.glob('app/build/test-results/testDebugUnitTest/*.xml'):
               try:
                   root = ET.parse(f).getroot()
               except Exception:
                   continue
               for tc in root.iter('testcase'):
-                  problems = tc.findall('failure') + tc.findall('error')
-                  if problems:
-                      cls = tc.get('classname', '?')
-                      name = tc.get('name', '?')
-                      msg = (problems[0].get('message') or (problems[0].text or '')).strip().replace('\n', ' ')[:280]
-                      print(f"::error file={cls}::{cls}.{name}: {msg}")
-                      count += 1
-          print(f"TOTAL_FAILING={count}")
+                  p = tc.findall('failure') + tc.findall('error')
+                  if p:
+                      msg = (p[0].get('message') or (p[0].text or '')).strip().replace('\n', ' ')[:240]
+                      print(f"::error::{tc.get('classname')}.{tc.get('name')}: {msg}")
           PY
+          echo "===== GRADLE ERRORS ====="
+          grep -E "What went wrong|Task :app:.*FAILED|e: .*error|Execution failed|BUILD FAILED|Could not resolve|Exception in thread|FAILED" /tmp/ut.log | head -40 | sed 's/^/::error::/'
+          exit $RC
 
       - name: Report commit status
         if: always()
