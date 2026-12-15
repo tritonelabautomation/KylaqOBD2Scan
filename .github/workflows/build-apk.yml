@@ -41,7 +41,7 @@ jobs:
         #     it and let tests compile against the already-generated main outputs.
         env:
           # DIAGNOSTIC: temporarily hardcode to isolate BackupAndImportTest (thread-dump). [retry]
-          TEST_FILTER: --tests "com.example.BackupAndImportTest"
+          TEST_FILTER: --tests com.example.BackupAndImportTest
         run: |
           set +e
           gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon -Dorg.gradle.workers.max=1 --stacktrace $TEST_FILTER > /tmp/ut.log 2>&1
