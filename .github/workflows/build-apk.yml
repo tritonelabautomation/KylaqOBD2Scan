@@ -42,35 +42,11 @@ jobs:
           set +e
           gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon -Dorg.gradle.workers.max=1 --stacktrace > /tmp/ut.log 2>&1
           RC=$?
-          echo "===== TAIL OF GRADLE LOG ====="
-          tail -n 80 /tmp/ut.log
-          echo "===== FAILING TESTS (XML) ====="
-          python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
-          for f in glob.glob('app/build/test-results/testDebugUnitTest/*.xml'):
-              try:
-                  root = ET.parse(f).getroot()
-              except Exception:
-                  continue
-              for tc in root.iter('testcase'):
-                  p = tc.findall('failure') + tc.findall('error')
-                  if p:
-                      msg = (p[0].get('message') or (p[0].text or '')).strip().replace('\n', ' ')[:240]
-                      print(f"::error::{tc.get('classname')}.{tc.get('name')}: {msg}")
-          PY
-          echo "===== KOTLIN COMPILE ERRORS (e: lines) ====="
-          grep -E "^e: " /tmp/ut.log | head -60 | sed 's/^/::error::/'
-          echo "===== WHAT WENT WRONG ====="
-          awk '/What went wrong/{f=1} f{print} /^BUILD (FAILED|SUCCESSFUL)/{if(f)exit}' /tmp/ut.log | head -50 | sed 's/^/::error::/'
-          echo "===== GRADLE ERRORS ====="
-          grep -E "What went wrong|Task :app:.*FAILED|Execution failed|BUILD FAILED|Could not resolve|Exception in thread" /tmp/ut.log | head -40 | sed 's/^/::error::/'
-          echo "===== LAST 25 LINES OF GRADLE LOG (hang location) ====="
-          tail -n 25 /tmp/ut.log | grep -v '^$' | sed 's/^/::error::LOG: /'
-          echo "===== LAST STARTED TEST (hang detector) ====="
-          LAST_STARTED=$(grep -E " STARTED$" /tmp/ut.log | tail -1)
-          if [ -n "$LAST_STARTED" ]; then
-            echo "::error::HUNG/LAST STARTED TEST: $LAST_STARTED"
-          fi
+          # Emit ONLY the tail of the gradle log as annotations. The Checks API caps
+          # annotations at ~10 per run, so we keep this minimal to ensure the tail
+          # (the hang location) is actually returned.
+          echo "===== LAST 6 LINES OF GRADLE LOG (hang location) ====="
+          tail -n 6 /tmp/ut.log | grep -v '^$' | sed 's/^/::error::LOG: /'
           exit $RC
 
       - name: Report commit status
