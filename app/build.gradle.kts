@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.time.Duration
 
 // Git metadata — available in both CI and local builds.
 // gitCommitCount is intentionally NOT used as the canonical versionCode because
@@ -96,7 +97,7 @@ tasks.withType<Test> {
         showExceptions = true
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
-    timeout.set(java.time.Duration.ofMinutes(18))
+    timeout.set(Duration.ofMinutes(18))
 }
 
 secrets {
