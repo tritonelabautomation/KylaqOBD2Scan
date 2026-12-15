@@ -36,12 +36,12 @@ class BackupAndImportTest {
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var cloudBackupManager: CloudBackupManager
 
-    // Diagnostic: fail fast with a thread dump if a test (or its @Before) deadlocks.
+    // Diagnostic: fail fast if a test (or its @Before) deadlocks. The resulting
+    // TestTimedOutException carries the test thread's stack trace at timeout.
     @Rule
     @JvmField
     val timeout = Timeout.builder()
         .withTimeout(90, TimeUnit.SECONDS)
-        .withThreadDumpOnTimeout()
         .build()
 
     @Before
