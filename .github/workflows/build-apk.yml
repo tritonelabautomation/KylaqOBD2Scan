@@ -54,7 +54,7 @@ jobs:
           tail -n 5 /tmp/ut.log | grep -v '^$' | sed 's/^/::error::LOG: /'
           exit $RC
 
-      - name: Diagnostic: test runtime classpath (intellij/ksp leak hunt)
+      - name: Diagnostic - test runtime classpath (intellij/ksp leak hunt)
         if: always()
         run: |
           gradle :app:dependencies --configuration debugUnitTestRuntimeClasspath > /tmp/deps.txt 2>&1 || true
