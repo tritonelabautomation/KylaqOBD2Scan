@@ -15,6 +15,7 @@ jobs:
     # Required for the commit-status report to succeed.
     permissions:
       statuses: write
+      issues: write
 
     steps:
       - name: Checkout source
@@ -51,6 +52,19 @@ jobs:
           echo "===== LAST 5 LINES ====="
           tail -n 5 /tmp/ut.log | grep -v '^$' | sed 's/^/::error::LOG: /'
           exit $RC
+
+      - name: Surface full diagnostic log to issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The Checks API caps annotations at ~10, so post the full tail of the gradle
+          # log to a GitHub issue (uncapped) for diagnosis of the test hang.
+          tail -c 60000 /tmp/ut.log > /tmp/diag.txt
+          gh issue create \
+            --title "CI diagnostic: unit-tests run ${{ github.run_id }}" \
+            --body-file /tmp/diag.txt \
+            --repo "${{ github.repository }}" || echo "Issue creation failed (non-fatal)"
 
       - name: Report commit status
         if: always()
