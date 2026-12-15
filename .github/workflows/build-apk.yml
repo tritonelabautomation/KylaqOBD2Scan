@@ -64,6 +64,11 @@ jobs:
           awk '/What went wrong/{f=1} f{print} /^BUILD (FAILED|SUCCESSFUL)/{if(f)exit}' /tmp/ut.log | head -50 | sed 's/^/::error::/'
           echo "===== GRADLE ERRORS ====="
           grep -E "What went wrong|Task :app:.*FAILED|Execution failed|BUILD FAILED|Could not resolve|Exception in thread" /tmp/ut.log | head -40 | sed 's/^/::error::/'
+          echo "===== LAST STARTED TEST (hang detector) ====="
+          LAST_STARTED=$(grep -E " STARTED$" /tmp/ut.log | tail -1)
+          if [ -n "$LAST_STARTED" ]; then
+            echo "::error::HUNG/LAST STARTED TEST: $LAST_STARTED"
+          fi
           exit $RC
 
       - name: Report commit status

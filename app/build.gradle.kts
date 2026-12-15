@@ -88,6 +88,17 @@ android {
   }
 }
 
+// Surface per-test start events so a stalled/hung test can be identified from CI logs,
+// and cap the task duration so a hang fails fast instead of occupying a runner for hours.
+tasks.withType<Test> {
+    testLogging {
+        events("started", "passed", "skipped", "failed")
+        showExceptions = true
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+    timeout.set(java.time.Duration.ofMinutes(18))
+}
+
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
