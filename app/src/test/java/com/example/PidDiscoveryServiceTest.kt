@@ -79,7 +79,7 @@ class PidDiscoveryServiceTest {
         // Verify raw logs were generated
         val logs = service.rawLogEntries.value
         assertTrue("Raw logs must contain TX and RX entries", logs.any { it.contains("TX: 0100") })
-        assertTrue("Raw logs must contain decoded bitmap", logs.any { it.contains("Decoded 0100 Bitmap") })
+        assertTrue("Raw logs must contain decoded bitmap", logs.any { it.contains("Decoded 0100 Combined") })
     }
 
     @Test
