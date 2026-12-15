@@ -40,8 +40,7 @@ jobs:
         #     task (kspDebugUnitTest) is unnecessary and crashes with that same error; we skip
         #     it and let tests compile against the already-generated main outputs.
         env:
-          # DIAGNOSTIC: temporarily empty to run the FULL unit-test suite.
-          TEST_FILTER:
+          TEST_FILTER: ${{ vars.UNIT_TEST_FILTER || '' }}
         run: |
           set +e
           gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon -Dorg.gradle.workers.max=1 --stacktrace $TEST_FILTER > /tmp/ut.log 2>&1
