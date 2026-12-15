@@ -44,11 +44,12 @@ jobs:
           set +e
           gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon -Dorg.gradle.workers.max=1 --stacktrace $TEST_FILTER > /tmp/ut.log 2>&1
           RC=$?
-          # Emit ONLY the tail of the gradle log as annotations. The Checks API caps
-          # annotations at ~10 per run, so we keep this minimal to ensure the tail
-          # (the hang location) is actually returned.
-          echo "===== LAST 6 LINES OF GRADLE LOG (hang location) ====="
-          tail -n 6 /tmp/ut.log | grep -v '^$' | sed 's/^/::error::LOG: /'
+          # The Checks API caps annotations at ~10 per run, so emit a small, targeted
+          # set: Robolectric/download/exception lines (earliest first), then a short tail.
+          echo "===== KEY LINES (robolectric / download / exception) ====="
+          grep -iE "robolectric|android-all|download|https?://|maven|caused by|exception|timeout|sqlite|BUILD FAILED|Could not" /tmp/ut.log | head -20 | sed 's/^/::error::KEY: /'
+          echo "===== LAST 5 LINES ====="
+          tail -n 5 /tmp/ut.log | grep -v '^$' | sed 's/^/::error::LOG: /'
           exit $RC
 
       - name: Report commit status
