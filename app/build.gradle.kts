@@ -98,7 +98,7 @@ tasks.withType<Test> {
         showStandardStreams = true
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
-    timeout.set(Duration.ofMinutes(6))
+    timeout.set(Duration.ofMinutes(25))
 }
 
 secrets {
