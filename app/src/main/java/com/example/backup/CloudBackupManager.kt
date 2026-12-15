@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
@@ -47,6 +48,12 @@ class CloudBackupManager(
     private val recordingManager: RecordingManager
 ) {
     private val credentialManager = CredentialManager.create(context)
+
+    // Bound the platform clearCredentialState call so an unavailable/stalled
+    // CredentialManager provider (e.g. Robolectric / headless) cannot hang sign-out.
+    private companion object {
+        const val CREDENTIAL_CLEAR_TIMEOUT_MS = 5_000L
+    }
 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
@@ -184,11 +191,20 @@ class CloudBackupManager(
 
     /**
      * Signs out of Google Credential Manager and clears account state.
+     *
+     * The platform [CredentialManager.clearCredentialState] call is best-effort and
+     * wrapped in a timeout: if no CredentialManager provider is available (e.g. under
+     * Robolectric / headless test environments) or the call stalls, we must not let it
+     * block sign-out — local account state is always cleared regardless.
      */
     suspend fun signOut() = withContext(Dispatchers.IO) {
         try {
-            credentialManager.clearCredentialState(ClearCredentialStateRequest())
-        } catch (_: Exception) {}
+            withTimeout(CREDENTIAL_CLEAR_TIMEOUT_MS) {
+                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            }
+        } catch (_: Exception) {
+            // Ignore framework errors / timeouts — local state is cleared below.
+        }
         settingsRepository.setGoogleAccountEmail(null)
         settingsRepository.setAutoCloudBackup(false)
         _syncStatusMessage.value = "Signed out of Google Drive."
