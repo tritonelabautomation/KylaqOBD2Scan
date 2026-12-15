@@ -38,9 +38,11 @@ jobs:
         #  2) The test source set has no Room/Moshi-annotated code, so the test-variant KSP
         #     task (kspDebugUnitTest) is unnecessary and crashes with that same error; we skip
         #     it and let tests compile against the already-generated main outputs.
+        env:
+          TEST_FILTER: ${{ vars.UNIT_TEST_FILTER || '' }}
         run: |
           set +e
-          gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon -Dorg.gradle.workers.max=1 --stacktrace > /tmp/ut.log 2>&1
+          gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon -Dorg.gradle.workers.max=1 --stacktrace $TEST_FILTER > /tmp/ut.log 2>&1
           RC=$?
           # Emit ONLY the tail of the gradle log as annotations. The Checks API caps
           # annotations at ~10 per run, so we keep this minimal to ensure the tail
