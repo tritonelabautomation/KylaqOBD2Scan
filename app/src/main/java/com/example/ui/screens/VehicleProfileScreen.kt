@@ -9,10 +9,15 @@ import androidx.compose.material.icons.filled.CarRepair
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import com.example.data.db.entities.ServiceRecordEntity
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -29,8 +34,12 @@ fun VehicleProfileScreen(
     catalogRepository: CatalogRepository,
     onBack: () -> Unit,
     onNavigateToDtc: () -> Unit,
-    onNavigateToPidScanner: () -> Unit = {}
+    onNavigateToPidScanner: () -> Unit = {},
+    serviceRecords: List<ServiceRecordEntity> = emptyList(),
+    onSaveServiceRecord: (title: String, description: String, mileage: Int?) -> Unit = { _, _, _ -> }
 ) {
+    var showServiceLogDialog by remember { mutableStateOf(false) }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -154,6 +163,38 @@ fun VehicleProfileScreen(
                 }
             }
 
+            // Service history and user-defined work items
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                colors = CardDefaults.cardColors(containerColor = DarkSurface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                        Text("Service & upgrades", color = TextPrimaryDark, style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { showServiceLogDialog = true }) {
+                            Text("＋ Log work", color = CyberCyan)
+                        }
+                    }
+                    Divider(color = DarkBorder, modifier = Modifier.padding(bottom = 8.dp))
+                    if (serviceRecords.isEmpty()) {
+                        Text("No service or upgrade records yet.", color = TextSecondaryDark)
+                    } else {
+                        serviceRecords.forEachIndexed { index, record ->
+                            if (index > 0) Divider(color = DarkBorder.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
+                            Text(record.title, color = TextPrimaryDark, fontWeight = FontWeight.SemiBold)
+                            Text(record.dateString + (record.mileage?.let { " · $it km" } ?: ""), color = TextSecondaryDark, fontSize = 12.sp)
+                            if (record.description.isNotBlank()) {
+                                Text(record.description, color = TextSecondaryDark, modifier = Modifier.padding(top = 4.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
             // Ownership
             Card(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -172,6 +213,88 @@ fun VehicleProfileScreen(
             }
         }
     }
+
+    if (showServiceLogDialog && vehicle != null) {
+        CustomServiceRecordDialog(
+            initialMileage = vehicle.odometerKm,
+            onDismiss = { showServiceLogDialog = false },
+            onSave = { title, description, mileage ->
+                onSaveServiceRecord(title, description, mileage)
+                showServiceLogDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun CustomServiceRecordDialog(
+    initialMileage: Int?,
+    onDismiss: () -> Unit,
+    onSave: (title: String, description: String, mileage: Int?) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var mileageText by remember(initialMileage) { mutableStateOf(initialMileage?.toString().orEmpty()) }
+    var titleError by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Log service or upgrade") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Add any work or part, even if it is not in a service plan. This is saved to your vehicle's service history.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondaryDark
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it; titleError = false },
+                    label = { Text("Custom item / work done *") },
+                    placeholder = { Text("Rear spoiler and fins installation") },
+                    singleLine = true,
+                    isError = titleError,
+                    supportingText = { if (titleError) Text("Enter the work or item") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Details / parts used (optional)") },
+                    placeholder = { Text("Brand, parts, workshop, or notes") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = mileageText,
+                    onValueChange = { mileageText = it.filter(Char::isDigit) },
+                    label = { Text("Odometer (km, optional)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "Date: ${SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date())}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondaryDark
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val customTitle = title.trim()
+                if (customTitle.isEmpty()) {
+                    titleError = true
+                } else {
+                    onSave(customTitle, description.trim(), mileageText.toIntOrNull())
+                }
+            }) { Text("Save", color = CyberCyan) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        containerColor = DarkSurface,
+        titleContentColor = TextPrimaryDark,
+        textContentColor = TextSecondaryDark
+    )
 }
 
 @Composable
