@@ -17,11 +17,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -32,6 +35,14 @@ class BackupAndImportTest {
     private lateinit var tripRepository: TripRepository
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var cloudBackupManager: CloudBackupManager
+
+    // Diagnostic: fail fast with a thread dump if a test (or its @Before) deadlocks.
+    @Rule
+    @JvmField
+    val timeout = Timeout.builder()
+        .withTimeout(90, TimeUnit.SECONDS)
+        .withThreadDumpOnTimeout()
+        .build()
 
     @Before
     fun setup() {
