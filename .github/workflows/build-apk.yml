@@ -40,7 +40,7 @@ jobs:
         #     task (kspDebugUnitTest) is unnecessary and crashes with that same error; we skip
         #     it and let tests compile against the already-generated main outputs.
         env:
-          # DIAGNOSTIC: temporarily hardcode to isolate BackupAndImportTest (thread-dump).
+          # DIAGNOSTIC: temporarily hardcode to isolate BackupAndImportTest (thread-dump). [retry]
           TEST_FILTER: --tests "com.example.BackupAndImportTest"
         run: |
           set +e
