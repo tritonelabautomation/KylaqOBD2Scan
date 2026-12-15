@@ -43,10 +43,14 @@ class VinDecoderValidationTestB {
 
     @Test
     fun testDifferentCanIds_NotCombined() {
+        // Frames tagged with different CAN IDs belong to DIFFERENT ISO-TP conversations and
+        // must NOT be merged into one reassembled message. Here the VIN's sequence-1 frame
+        // arrives on 7E9 while the First Frame and sequence-2 frame are on 7E8, so the 7E8
+        // session is missing its CF1 and must stay incomplete — no valid 20-byte VIN message
+        // may be produced from the cross-CAN-ID mix.
         val rawLines = listOf("7E8 10 14 49 02 01 4D 45 58","7E9 21 4B 50 45 50 43 32 54","7E8 22 47 30 32 38 38 35 35")
         val msgs = IsoTpParser.reassembleLines(rawLines).filter { it.isComplete && it.reconstructedBytes.size == 20 }
-        assertEquals(1, msgs.size)
-        assertEquals("7E8", msgs.first().canId)
+        assertTrue("Frames from different CAN IDs must NOT be combined into one message", msgs.isEmpty())
     }
 
     @Test

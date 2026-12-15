@@ -160,10 +160,13 @@ object PidDiscoveryDecoder {
 
         for (line in responseLines) {
             val trimmed = line.trim().uppercase()
-            // Skip negative response lines entirely for this PID's bitmap extraction
-            // - Negative responses (7F 01 NRC) belong to a different transaction context
-            // - They would corrupt capability data if uncorrelated to the requested PID
-            if (trimmed.contains("7F")) {
+            // Skip genuine negative responses (7F <service> <NRC>). A 0x7F byte that merely
+            // appears inside a bitmap's data payload must NOT be treated as a negative
+            // response — it is valid availability-bitmap data and must be decoded.
+            val frameBytes = CanFrameParser.parseFrame(trimmed).run {
+                payloadBytes.ifEmpty { dataBytes }
+            }
+            if (frameBytes.firstOrNull() == 0x7F) {
                 continue
             }
             val extracted = extractBitmapFromLine(basePid, line) ?: continue

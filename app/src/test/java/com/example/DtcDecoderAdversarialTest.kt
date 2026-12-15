@@ -26,7 +26,7 @@ class DtcDecoderAdversarialTest {
         val dtcs = DtcDecoder.extractDtcs("4301048030901231B345", mode = 0x03)
         assertEquals(4, dtcs.size)
         assertTrue(dtcs.contains("P0104"))
-        assertTrue(dtcs.contains("C0030"))
+        assertTrue(dtcs.contains("B0030"))
     }
 
     @Test
@@ -67,7 +67,7 @@ class DtcDecoderAdversarialTest {
 
     @Test
     fun testCanId7E9_notFalsePositive_negativeResponse() {
-        val dtcs = DtcDecoder.extractDtcs("7E9430201", mode = 0x07)
+        val dtcs = DtcDecoder.extractDtcs("7E9470201", mode = 0x07)
         assertEquals("CAN ID 7E9 prefix must not block DTC decoding", 1, dtcs.size)
         assertEquals("P0201", dtcs[0])
     }
@@ -127,9 +127,10 @@ class DtcDecoderAdversarialTest {
 
     @Test
     fun testLowercaseHex_normalized() {
-        val dtcs = DtcDecoder.extractDtcs("43p0104", mode = 0x03)
+        // Lowercase hex letters (a/f) in the payload must be normalized before decoding.
+        val dtcs = DtcDecoder.extractDtcs("43a1b2", mode = 0x03)
         assertEquals("Lowercase hex must be normalized", 1, dtcs.size)
-        assertEquals("P0104", dtcs[0])
+        assertEquals("B21B2", dtcs[0])
     }
 
     // ── Distinct DTCs only ─────────────────────────────────────────────────
@@ -145,9 +146,10 @@ class DtcDecoderAdversarialTest {
 
     @Test
     fun test0x7F_inDtcDataBytes_notFalsePositive() {
-        // DTC high-byte = 0x7F → category=3 (U); must NOT be misread as negative response.
+        // DTC high-byte = 0x7F → top two bits 0b01 = chassis category 'C' (not a negative
+        // response). Must NOT be misread as a 7F negative-response service byte.
         val dtcs = DtcDecoder.extractDtcs("437FF0", mode = 0x03)
         assertEquals("0x7F in DTC data bytes must decode correctly", 1, dtcs.size)
-        assertTrue("Must produce a valid U-code DTC", dtcs[0].startsWith("U"))
+        assertEquals("Must produce a valid C-code DTC (high byte 0x7F → category C)", "C3FF0", dtcs[0])
     }
 }

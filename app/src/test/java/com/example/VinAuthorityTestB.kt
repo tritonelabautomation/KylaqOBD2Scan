@@ -82,14 +82,16 @@ class VinAuthorityTestB {
     }
 
     @Test fun allValidChars_accepted() {
-        val m = v("7E8", "ABCDEFGHJKLMNPRSTUVWXYZ0123456789")
+        // 17 valid VIN characters (A-H, J-N, P-R, S-Z, 0-9 — no I/O/Q).
+        val m = v("7E8", "ABCDEFGHJKLMNPRST")
         val cands = VinAuthority.collectVinCandidates(listOf(m))
         assertEquals(1, cands.size)
     }
 
     // Mixed CAN ID tests
     @Test fun mixedCanIds_separated() {
-        val msgs = listOf(v("7E8", "VIN7E8ABCDEFGHIJ"), v("7E9", "VIN7E9KLMNOPQR"))
+        // Two distinct 17-char valid VINs on different CAN IDs must remain separate candidates.
+        val msgs = listOf(v("7E8", "ABCDEFGHJKLMNPRST"), v("7E9", "VWXYZ0123456789AB"))
         val cands = VinAuthority.collectVinCandidates(msgs)
         assertEquals(2, cands.size)
         assertEquals(1, cands.count { it.canId == "7E8" })
@@ -114,7 +116,8 @@ class VinAuthorityTestB {
     }
 
     @Test fun authorized7E1_accepted() {
-        val r = VinAuthority.selectVinByAuthority(VinAuthority.collectVinCandidates(listOf(v("7E1", "VIN123456789012"))))
+        // 7E1 is a secondary authoritative VIN ECU; a valid 17-char VIN must be accepted.
+        val r = VinAuthority.selectVinByAuthority(VinAuthority.collectVinCandidates(listOf(v("7E1", "V1N12345678901234"))))
         assertTrue(r is com.example.protocol.VinSelectionResult.Success)
     }
 }

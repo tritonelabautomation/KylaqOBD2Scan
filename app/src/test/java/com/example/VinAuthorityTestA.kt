@@ -65,7 +65,9 @@ class VinAuthorityTestA {
     }
 
     @Test fun t8_validAuth_malformedUnauth() {
-        val r = VinAuthority.selectVinByAuthority(VinAuthority.collectVinCandidates(listOf(mal("7E9"), v("7E8", "VALID12345678"))))
+        // 7E9 message is malformed -> ignored; the authoritative 7E8 VIN (valid 17-char)
+        // must be selected as Success.
+        val r = VinAuthority.selectVinByAuthority(VinAuthority.collectVinCandidates(listOf(mal("7E9"), v("7E8", "V4L1D234567890123"))))
         assertTrue(r is VinSelectionResult.Success)
     }
 

@@ -71,9 +71,10 @@ class PidDiscoveryServiceTest {
         assertNotNull("Vehicle Speed (0D) must be in discovered list", speedPid)
         assertTrue("Vehicle Speed must be supported", speedPid!!.supported)
 
-        // Verify capabilityManager state
-        assertEquals(CapabilityStatus.SUPPORTED, capabilityManager.getStatus("010C"))
-        assertEquals(CapabilityStatus.SUPPORTED, capabilityManager.getStatus("010D"))
+        // Verify capabilityManager state. Bitmap parsing yields BITMAP_SUPPORTED
+        // (bitmap-implied support), distinct from directly-validated SUPPORTED.
+        assertEquals(CapabilityStatus.BITMAP_SUPPORTED, capabilityManager.getStatus("010C"))
+        assertEquals(CapabilityStatus.BITMAP_SUPPORTED, capabilityManager.getStatus("010D"))
 
         // Verify raw logs were generated
         val logs = service.rawLogEntries.value

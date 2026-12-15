@@ -43,8 +43,22 @@ object DtcDecoder {
      * @return list of decoded DTC codes; empty list if the response is invalid or negative.
      */
     fun extractDtcs(payloadHex: String, mode: Int = 0x03): List<String> {
-        val cleanHex = payloadHex.replace(" ", "").uppercase()
+        var cleanHex = payloadHex.replace(" ", "").uppercase()
         if (cleanHex.length < 2) return emptyList()
+
+        // Strip a leading 11-bit CAN ID (3 hex chars, e.g. 7E8, 7E9, 7E0) emitted by the
+        // ELM327 when headers are on (ATH1). Only strip when the prefix is valid hex AND the
+        // remainder begins with a valid service byte (positive ack 43/47 or negative 7F), so a
+        // real DTC payload is never mis-stripped. This keeps decoding robust to header mode.
+        if (cleanHex.length >= 5) {
+            val prefix = cleanHex.substring(0, 3)
+            val rest = cleanHex.substring(3)
+            if (prefix.all { it in '0'..'9' || it in 'A'..'F' } &&
+                (rest.startsWith("43") || rest.startsWith("47") || rest.startsWith("7F"))
+            ) {
+                cleanHex = rest
+            }
+        }
 
         // Reject negative responses (7F service NRC) and any response that doesn't start
         // with the expected positive service byte (43 for Mode 03, 47 for Mode 07).

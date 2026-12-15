@@ -12,7 +12,7 @@ import android.util.Log
 object KylaqProtocolProfile {
     private const val TAG = "KylaqProtocolProfile"
 
-    const val VEHICLE_NAME = "Skoda Kylaq"
+    const val VEHICLE_NAME = "Škoda Kylaq"
     const val ENGINE_NAME = "1.0 TSI (EA211)"
     const val PROTOCOL_NAME = "ISO 15765-4 CAN"
     const val CAN_ID_TYPE = "11-bit"

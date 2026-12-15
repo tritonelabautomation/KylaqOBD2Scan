@@ -42,6 +42,21 @@ object PidDecoder {
             )
         }
 
+        // A 0x7F service byte is the ISO 14229/SAE J1979 negative-response indicator. It is
+        // never valid payload — even for research PIDs — so reject it explicitly as
+        // INVALID_RESPONSE instead of letting the research fallback dump it as raw data.
+        if (payloadBytes.firstOrNull() == 0x7F) {
+            return DecodedResult(
+                parameterName = pidDef.name,
+                numericValue = null,
+                displayValue = "INVALID_RESPONSE",
+                unit = pidDef.unit,
+                rawPayloadHex = rawHex,
+                dataBytes = emptyList(),
+                isKnown = false
+            )
+        }
+
         // Standard OBD response check: First byte is (service + 0x40), second byte is PID
         val expectedServiceAck = (pidDef.service.toIntOrNull(16) ?: 1) + 0x40
         val expectedPid = pidDef.pid.toIntOrNull(16) ?: 0

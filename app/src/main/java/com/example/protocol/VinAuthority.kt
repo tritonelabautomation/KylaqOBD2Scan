@@ -88,7 +88,6 @@ object VinAuthority {
         if (candidates.isEmpty()) return VinSelectionResult.Unavailable
 
         val authoritativeCandidates = candidates.filter { it.isAuthoritative }
-        val unauthorizedCandidates = candidates.filter { !it.isAuthoritative }
 
         // No authoritative ECUs responded - reject unauthorized
         if (authoritativeCandidates.isEmpty()) {
@@ -112,13 +111,11 @@ object VinAuthority {
 
         val authoritativeVin = sortedAuthoritative.first().vin
 
-        // Check unauthorized ECUs don't have conflicting VINs
-        val unauthorizedVinSet = unauthorizedCandidates.map { it.vin }.toSet()
-        if (unauthorizedVinSet.isNotEmpty() && !unauthorizedVinSet.all { it == authoritativeVin }) {
-            return VinSelectionResult.Ambiguous(
-                "Unauthorized ECUs reported different VIN than authoritative ECU"
-            )
-        }
+        // An unauthorized ECU's VIN is untrusted and must NOT influence the result.
+        // When an authoritative ECU provides a valid VIN we accept it outright; a
+        // spoofed/unrelated VIN from a non-authoritative ECU cannot downgrade the
+        // result (that would be a trivial DoS against the real VIN display) nor can
+        // it silently become the vehicle VIN.
 
         return VinSelectionResult.Success(authoritativeVin)
     }

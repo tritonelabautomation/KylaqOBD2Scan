@@ -188,7 +188,9 @@ class KylaqRealWorldTraceIntegrationTest {
         )
         val msg = IsoTpParser.reassembleLines(rawLines).first()
         val hex = msg.reconstructedBytes.joinToString("") { "%02X".format(it) }
-        assertEquals("4902014D45584B5045504354325447303238383535", hex)
+        // Correct 20-byte reassembly of FF + CF1 + CF2 (no duplication, no stray byte):
+        // 49 02 01 4D 45 58 | 4B 50 45 50 43 32 54 | 47 30 32 38 38 35 35
+        assertEquals("4902014D45584B50455043325447303238383535", hex)
         assertFalse("FF must not be duplicated", hex.contains("4902014D4558490201"))
     }
 
