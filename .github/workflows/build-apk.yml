@@ -66,10 +66,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # The Checks API caps annotations at ~10, so post the full tail of the gradle
-          # log + the intellij/ksp leak-hunt dependency report to a GitHub issue (uncapped).
+          # The Checks API caps annotations at ~10, so post an uncapped, condensed
+          # failure report to a GitHub issue: every FAILED test + its assertion message,
+          # plus the intellij/ksp leak-hunt dependency report.
           {
-            tail -c 40000 /tmp/ut.log
+            echo "===== ALL TEST FAILURES (method + assertion message) ====="
+            grep -nE " FAILED$|ComparisonFailure|AssertionError|UnsupportedOperation|expected:|: but was:|Exception in thread" /tmp/ut.log | head -250
             echo ""
             echo "===== DEPENDENCY REPORT (intellij/ksp leak hunt) ====="
             grep -iE "intellij|ksp|symbol-processing|roborazzi" /tmp/deps.txt | head -120
