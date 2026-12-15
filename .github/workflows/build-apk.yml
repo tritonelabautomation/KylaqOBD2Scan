@@ -40,8 +40,8 @@ jobs:
         #     task (kspDebugUnitTest) is unnecessary and crashes with that same error; we skip
         #     it and let tests compile against the already-generated main outputs.
         env:
-          # DIAGNOSTIC: temporarily hardcode to isolate BackupAndImportTest (thread-dump). [retry]
-          TEST_FILTER: --tests com.example.BackupAndImportTest
+          # DIAGNOSTIC: isolate the minimal smoke test to capture its thread dump + leak report.
+          TEST_FILTER: --tests com.example.ExampleRobolectricTest
         run: |
           set +e
           gradle testDebugUnitTest -x kspDebugUnitTest --no-daemon -Dorg.gradle.workers.max=1 --stacktrace $TEST_FILTER > /tmp/ut.log 2>&1
@@ -54,14 +54,26 @@ jobs:
           tail -n 5 /tmp/ut.log | grep -v '^$' | sed 's/^/::error::LOG: /'
           exit $RC
 
+      - name: Diagnostic: test runtime classpath (intellij/ksp leak hunt)
+        if: always()
+        run: |
+          gradle :app:dependencies --configuration debugUnitTestRuntimeClasspath > /tmp/deps.txt 2>&1 || true
+          echo "===== INTELLIJ/KSP LEAK CANDIDATES =====" >> /tmp/deps.txt
+          grep -iE "intellij|ksp|symbol-processing|roborazzi" /tmp/deps.txt | head -120 >> /tmp/deps.txt
+
       - name: Surface full diagnostic log to issue
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # The Checks API caps annotations at ~10, so post the full tail of the gradle
-          # log to a GitHub issue (uncapped) for diagnosis of the test hang.
-          tail -c 60000 /tmp/ut.log > /tmp/diag.txt
+          # log + the intellij/ksp leak-hunt dependency report to a GitHub issue (uncapped).
+          {
+            tail -c 40000 /tmp/ut.log
+            echo ""
+            echo "===== DEPENDENCY REPORT (intellij/ksp leak hunt) ====="
+            grep -iE "intellij|ksp|symbol-processing|roborazzi" /tmp/deps.txt | head -120
+          } > /tmp/diag.txt
           gh issue create \
             --title "CI diagnostic: unit-tests run ${{ github.run_id }}" \
             --body-file /tmp/diag.txt \
