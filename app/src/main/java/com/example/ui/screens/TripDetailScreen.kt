@@ -31,6 +31,8 @@ import com.example.data.db.entities.AiAnalysisEntity
 import com.example.data.db.entities.RawLogEntity
 import com.example.data.db.entities.TelemetrySampleEntity
 import com.example.data.db.entities.TripEntity
+import com.example.data.db.formatOdoLine
+import com.example.data.db.integrateDistanceKm
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
@@ -162,7 +164,7 @@ fun TripDetailScreen(
 
             when (selectedTab) {
                 TripDetailTab.OVERVIEW -> {
-                    TripOverviewView(trip = trip, sampleCount = samples.size, rawCount = rawLogs.size, analysis = aiAnalysis)
+                    TripOverviewView(trip = trip, samples = samples, rawCount = rawLogs.size, analysis = aiAnalysis)
                 }
                 TripDetailTab.TRENDS -> {
                     TripTrendsView(
@@ -213,7 +215,7 @@ fun TripDetailScreen(
 @Composable
 private fun TripOverviewView(
     trip: TripEntity?,
-    sampleCount: Int,
+    samples: List<TelemetrySampleEntity>,
     rawCount: Int,
     analysis: AiAnalysisEntity?
 ) {
@@ -224,20 +226,99 @@ private fun TripOverviewView(
         return
     }
 
+    // Per-PID stats derived from telemetry samples (pid stored as "0C" or "010C").
+    val rpm = pidStats(samples, "0C")
+    val speed = pidStats(samples, "0D")
+    val coolant = pidStats(samples, "05")
+    val voltage = pidStats(samples, "42")
+    val throttle = pidStats(samples, "11")
+    val load = pidStats(samples, "04")
+    val map = pidStats(samples, "0B")
+    val torque = pidStats(samples, "62")
+    val iat = pidStats(samples, "0F")
+    val fuelRate = pidStats(samples, "9D")
+    val fuelPressureCount = samples.count { normalizePid(it.pid) == "6D" }
+
+    // Distance: stored value wins; fall back to integrating speed samples for older trips.
+    val speedPairs = samples
+        .filter { normalizePid(it.pid) == "0D" }
+        .mapNotNull { s -> s.numericValue?.let { s.timestamp to it } }
+    val distanceKm = if (trip.distanceKm > 0.0) trip.distanceKm else integrateDistanceKm(speedPairs)
+    val avgSpeedKmh = if (trip.durationSeconds > 0L && distanceKm > 0.0) {
+        distanceKm / (trip.durationSeconds / 3600.0)
+    } else {
+        null
+    }
+    val durationText = "${trip.durationSeconds / 60}m ${trip.durationSeconds % 60}s"
+    val routeText = "${trip.startTimeUtc.take(19).replace("T", " ")} → " +
+        (trip.endTimeUtc?.take(19)?.replace("T", " ") ?: "ongoing")
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 1) Hero Route & Odo
         item {
-            // Health Badge Card
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = DarkSurface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, CyberCyan.copy(alpha = 0.3f))
-            ) {
+            SectionCard("HERO ROUTE & ODO") {
+                DetailRow("Vehicle", trip.vehicleName)
+                DetailRow("Route (UTC)", routeText)
+                DetailRow("Duration", durationText)
+                DetailRow("Distance", if (distanceKm > 0.0) "${fmt1(distanceKm)} km" else "—")
+                DetailRow("Avg Speed", if (avgSpeedKmh != null) "${fmt1(avgSpeedKmh)} km/h" else "—")
+                DetailRow("Samples", "${samples.size} samples")
+                DetailRow("Raw CAN Frames", "$rawCount frames")
+                DetailRow("Detected ECUs", trip.detectedEcus)
+                Text(
+                    text = formatOdoLine(trip),
+                    color = CyberCyan,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // 2) Fuel & Cost
+        item {
+            SectionCard("FUEL & COST") {
+                DetailRow("Fuel Rate Avg", if (fuelRate != null) "${fmt1(fuelRate.avg)} L/h" else "—")
+                DetailRow("Fuel Rate Max", if (fuelRate != null) "${fmt1(fuelRate.max)} L/h" else "—")
+                DetailRow("Fuel Rate Samples", "${fuelRate?.count ?: 0}")
+                DetailRow("Fuel Pressure Samples", "$fuelPressureCount")
+                DetailRow("Trip Cost", "— (fuel price not recorded)")
+            }
+        }
+
+        // 3) Powertrain
+        item {
+            SectionCard("POWERTRAIN") {
+                DetailRow("Peak RPM", "${fmtInt(rpm?.max ?: trip.maxRpm)} RPM")
+                DetailRow("Avg RPM", if (rpm != null) fmtInt(rpm.avg) else "—")
+                DetailRow("Top Speed", "${fmtInt(speed?.max ?: trip.maxSpeedKmh)} km/h")
+                DetailRow("Throttle Avg / Max", if (throttle != null) "${fmt1(throttle.avg)}% / ${fmt1(throttle.max)}%" else "—")
+                DetailRow("Engine Load Avg / Max", if (load != null) "${fmt1(load.avg)}% / ${fmt1(load.max)}%" else "—")
+                DetailRow("Intake MAP Avg / Max", if (map != null) "${fmt1(map.avg)} / ${fmt1(map.max)} kPa" else "—")
+                DetailRow("Engine Torque Avg", if (torque != null) "${fmt1(torque.avg)}%" else "—")
+                DetailRow("Intake Air Temp Avg / Max", if (iat != null) "${fmt1(iat.avg)} / ${fmt1(iat.max)} °C" else "—")
+                DetailRow("Coolant Max / Avg", if (coolant != null) "${fmt1(coolant.max)} / ${fmt1(coolant.avg)} °C" else "${fmt1(trip.maxCoolantC)} °C")
+            }
+        }
+
+        // 4) Electrical / Start-Stop
+        item {
+            SectionCard("ELECTRICAL / START-STOP") {
+                DetailRow("Voltage Avg", if (voltage != null) "${fmt1(voltage.avg)} V" else "${fmt1(trip.avgVoltageV)} V")
+                DetailRow("Voltage Min / Max", if (voltage != null) "${fmt1(voltage.min)} / ${fmt1(voltage.max)} V" else "—")
+                DetailRow("Voltage Samples", "${voltage?.count ?: 0}")
+                DetailRow("Start-Stop Events", "Not recorded")
+            }
+        }
+
+        // 5) Driving Score
+        item {
+            SectionCard("DRIVING SCORE") {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -246,13 +327,12 @@ private fun TripOverviewView(
                         Text(
                             text = "${trip.healthScore} / 100",
                             color = if (trip.healthScore >= 80) NeonEmerald else ElectricAmber,
-                            fontSize = 32.sp,
+                            fontSize = 28.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Black
                         )
                         Text("Status: ${analysis?.overallHealth ?: "NORMAL"}", color = CyberCyan, fontSize = 12.sp)
                     }
-
                     Surface(
                         color = (if (trip.healthScore >= 80) NeonEmerald else ElectricAmber).copy(alpha = 0.15f),
                         shape = RoundedCornerShape(8.dp)
@@ -266,80 +346,50 @@ private fun TripOverviewView(
                         )
                     }
                 }
-            }
-        }
-
-        item {
-            // Metrics Quad
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MetricCard("PEAK RPM", "${trip.maxRpm.toInt()}", "RPM", NeonEmerald, Modifier.weight(1f))
-                MetricCard("TOP SPEED", "${trip.maxSpeedKmh.toInt()}", "km/h", CyberCyan, Modifier.weight(1f))
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MetricCard("MAX COOLANT", "${trip.maxCoolantC.toInt()}", "°C", ElectricAmber, Modifier.weight(1f))
-                MetricCard("AVG VOLTAGE", String.format(java.util.Locale.US, "%.2f", trip.avgVoltageV), "V", NeonEmerald, Modifier.weight(1f))
-            }
-        }
-
-        item {
-            // Configuration & Session Details
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = DarkSurface
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("SESSION PARAMETERS", color = TextSecondaryDark, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    DetailRow("Vehicle Profile", trip.vehicleName)
-                    DetailRow("Adapter Used", trip.adapterName)
-                    DetailRow("Protocol", trip.protocolName)
-                    DetailRow("Detected ECUs", trip.detectedEcus)
-                    DetailRow("Duration", "${trip.durationSeconds / 60}m ${trip.durationSeconds % 60}s")
-                    DetailRow("Samples Recorded", "$sampleCount samples")
-                    DetailRow("Raw CAN Frames", "$rawCount frames")
-                    DetailRow("Start Time (UTC)", trip.startTimeUtc)
-                }
+                DetailRow("Duration", durationText)
+                DetailRow("Protocol", trip.protocolName)
+                DetailRow("Adapter Used", trip.adapterName)
+                DetailRow("Start Time (UTC)", trip.startTimeUtc)
             }
         }
     }
 }
 
 @Composable
-private fun MetricCard(
+private fun SectionCard(
     title: String,
-    value: String,
-    unit: String,
-    accentColor: Color,
-    modifier: Modifier = Modifier
+    content: @Composable ColumnScope.() -> Unit
 ) {
     Surface(
-        modifier = modifier.height(85.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = DarkSurface
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = DarkSurface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, CyberCyan.copy(alpha = 0.25f))
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(12.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(title, color = TextSecondaryDark, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(value, color = accentColor, fontSize = 22.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                Text(unit, color = TextSecondaryDark, fontSize = 11.sp, modifier = Modifier.padding(bottom = 2.dp))
-            }
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, color = CyberCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            content()
         }
     }
 }
 
-@Composable
+private fun normalizePid(pid: String): String = pid.removePrefix("01").uppercase()
+
+private data class PidStats(val min: Double, val avg: Double, val max: Double, val count: Int)
+
+private fun pidStats(samples: List<TelemetrySampleEntity>, pid: String): PidStats? {
+    val target = normalizePid(pid)
+    val values = samples.filter { normalizePid(it.pid) == target }.mapNotNull { it.numericValue }
+    if (values.isEmpty()) return null
+    return PidStats(values.minOrNull() ?: 0.0, values.average(), values.maxOrNull() ?: 0.0, values.size)
+}
+
+private fun fmt1(value: Double?): String =
+    if (value == null) "—" else String.format(java.util.Locale.US, "%.1f", value)
+
+private fun fmtInt(value: Double?): String =
+    if (value == null) "—" else String.format(java.util.Locale.US, "%.0f", value)
+
 private fun DetailRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),

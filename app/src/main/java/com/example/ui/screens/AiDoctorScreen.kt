@@ -78,9 +78,9 @@ fun AiDoctorScreen(
     var chatInput by remember { mutableStateOf("") }
     val chatListState = rememberLazyListState()
 
-    // Fetch persisted trips from Room
+    // Fetch persisted trips from Room — visible only (child legs of merged runs hidden).
     LaunchedEffect(Unit) {
-        tripRepo.allTripsFlow.collect { tripList ->
+        tripRepo.visibleTripsFlow.collect { tripList ->
             trips = tripList
             if (tripList.isNotEmpty() && selectedTripId == null) {
                 selectedTripId = tripList.first().id

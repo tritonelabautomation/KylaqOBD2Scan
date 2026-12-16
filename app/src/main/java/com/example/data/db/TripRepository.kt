@@ -30,6 +30,13 @@ class TripRepository(context: Context) {
     private val ruleBasedEngine: AiAnalysisEngine = RuleBasedAnalysisEngine()
 
     val allTripsFlow: Flow<List<TripEntity>> = tripDao.getAllTripsFlow()
+
+    /**
+     * Visible trips only — child legs of merged runs (mergedIntoId != null) are hidden
+     * so the list shows just the consolidated Merged Run parent.
+     */
+    val visibleTripsFlow: Flow<List<TripEntity>> = tripDao.getVisibleTripsFlow()
+
     val allVehiclesFlow: Flow<List<VehicleEntity>> = newEntitiesDao.getAllVehicles()
     val protocolTestResultsFlow: Flow<List<ProtocolTestResultEntity>> = newEntitiesDao.getProtocolTestResults()
     val dtcRecordsFlow: Flow<List<DtcRecordEntity>> = newEntitiesDao.getDtcRecords()
@@ -84,6 +91,31 @@ class TripRepository(context: Context) {
 
     suspend fun getAnalysisForTrip(tripId: String): AiAnalysisEntity? = withContext(Dispatchers.IO) {
         aiAnalysisDao.getAnalysisForTrip(tripId)
+    }
+
+    suspend fun getVisibleTrips(): List<TripEntity> = withContext(Dispatchers.IO) {
+        tripDao.getVisibleTrips()
+    }
+
+    suspend fun getChildLegs(parentTripId: String): List<TripEntity> = withContext(Dispatchers.IO) {
+        tripDao.getChildLegs(parentTripId)
+    }
+
+    suspend fun getChildLegCount(parentTripId: String): Int = withContext(Dispatchers.IO) {
+        tripDao.getChildLegCount(parentTripId)
+    }
+
+    /**
+     * Hide [childTripId] behind the consolidated Merged Run parent [parentTripId].
+     * The child row is kept (samples/logs intact) but excluded from visible lists.
+     */
+    suspend fun markTripMerged(childTripId: String, parentTripId: String) = withContext(Dispatchers.IO) {
+        tripDao.markMerged(childTripId, parentTripId)
+    }
+
+    /** Vehicle odometer (km) for ODO start/end snapshots; null when unknown. */
+    suspend fun getVehicleOdometerKm(vehicleId: String): Double? = withContext(Dispatchers.IO) {
+        newEntitiesDao.getVehicleById(vehicleId)?.odometerKm?.toDouble()
     }
 
     suspend fun insertTrip(trip: TripEntity) = withContext(Dispatchers.IO) {
@@ -194,3 +226,56 @@ data class StorageStats(
     val sampleCount: Int,
     val rawLogCount: Int
 )
+
+// ---------------------------------------------------------------------------
+// Pure helpers (no Android dependencies — unit-testable on the JVM)
+// ---------------------------------------------------------------------------
+
+/** In-memory visible-trip filter: hides child legs of merged runs. */
+fun visibleTrips(trips: List<TripEntity>): List<TripEntity> =
+    trips.filter { it.mergedIntoId == null }
+
+/** Number of child legs consolidated into [parentTripId]. */
+fun childLegCount(trips: List<TripEntity>, parentTripId: String): Int =
+    trips.count { it.mergedIntoId == parentTripId }
+
+/**
+ * Trapezoidal distance (km) from speed samples.
+ * @param speedSamples (timestampMs, speedKmh) pairs; sorted internally.
+ */
+fun integrateDistanceKm(speedSamples: List<Pair<Long, Double>>): Double {
+    if (speedSamples.size < 2) return 0.0
+    val sorted = speedSamples.sortedBy { it.first }
+    var distanceKm = 0.0
+    for (i in 1 until sorted.size) {
+        val dtMs = sorted[i].first - sorted[i - 1].first
+        if (dtMs <= 0L) continue
+        val avgSpeedKmh = (sorted[i - 1].second + sorted[i].second) / 2.0
+        distanceKm += avgSpeedKmh * (dtMs / 3_600_000.0)
+    }
+    return distanceKm
+}
+
+/** ODO line for a trip card, e.g. "ODO: Start 12,345.6 km → End 12,367.8 km (Δ +22.2 km)". */
+fun formatOdoLine(trip: TripEntity): String =
+    formatOdoLine(trip.startOdometerKm, trip.endOdometerKm, trip.distanceKm)
+
+/**
+ * ODO line from raw values. Falls back gracefully when the vehicle odometer is
+ * unknown: "ODO: Start — → End — (Δ +22.2 km)", or "ODO: not recorded" when
+ * neither odometer nor distance data exists.
+ */
+fun formatOdoLine(startKm: Double?, endKm: Double?, distanceKm: Double): String {
+    val deltaKm = when {
+        startKm != null && endKm != null -> endKm - startKm
+        distanceKm > 0.0 -> distanceKm
+        else -> return "ODO: not recorded"
+    }
+    val startStr = if (startKm != null) formatKm(startKm) else "—"
+    val endStr = if (endKm != null) formatKm(endKm) else "—"
+    val deltaStr = if (deltaKm >= 0.0) "+${formatKm(deltaKm)}" else formatKm(deltaKm)
+    return "ODO: Start $startStr km → End $endStr km (Δ $deltaStr km)"
+}
+
+private fun formatKm(value: Double): String =
+    String.format(Locale.US, "%,.1f", value)

@@ -12,6 +12,25 @@ interface TripDao {
     @Query("SELECT * FROM trips ORDER BY startTimestamp DESC")
     suspend fun getAllTrips(): List<TripEntity>
 
+    /**
+     * Visible trips only: child legs of merged runs (mergedIntoId != null) are hidden
+     * so the list shows just the consolidated Merged Run parent.
+     */
+    @Query("SELECT * FROM trips WHERE mergedIntoId IS NULL ORDER BY startTimestamp DESC")
+    fun getVisibleTripsFlow(): Flow<List<TripEntity>>
+
+    @Query("SELECT * FROM trips WHERE mergedIntoId IS NULL ORDER BY startTimestamp DESC")
+    suspend fun getVisibleTrips(): List<TripEntity>
+
+    @Query("SELECT * FROM trips WHERE mergedIntoId = :parentTripId ORDER BY startTimestamp ASC")
+    suspend fun getChildLegs(parentTripId: String): List<TripEntity>
+
+    @Query("SELECT COUNT(*) FROM trips WHERE mergedIntoId = :parentTripId")
+    suspend fun getChildLegCount(parentTripId: String): Int
+
+    @Query("UPDATE trips SET mergedIntoId = :parentTripId WHERE id = :childTripId")
+    suspend fun markMerged(childTripId: String, parentTripId: String)
+
     @Query("SELECT * FROM trips WHERE id = :tripId LIMIT 1")
     suspend fun getTripById(tripId: String): TripEntity?
 

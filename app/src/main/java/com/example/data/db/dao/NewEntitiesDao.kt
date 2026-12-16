@@ -21,6 +21,9 @@ interface NewEntitiesDao {
     @Query("SELECT * FROM vehicles")
     fun getAllVehicles(): Flow<List<VehicleEntity>>
 
+    @Query("SELECT * FROM vehicles WHERE id = :vehicleId LIMIT 1")
+    suspend fun getVehicleById(vehicleId: String): VehicleEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertProtocolTestResult(result: ProtocolTestResultEntity)
 

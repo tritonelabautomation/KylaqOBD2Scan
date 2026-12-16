@@ -29,6 +29,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import com.example.data.SavedRecording
 import com.example.data.db.StorageStats
+import com.example.data.db.entities.TripEntity
+import com.example.data.db.formatOdoLine
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
@@ -52,6 +54,24 @@ fun RecordingsScreen(
     var deletingRecording by remember { mutableStateOf<SavedRecording?>(null) }
     var storageStats by remember { mutableStateOf<StorageStats?>(null) }
     var showStorageDialog by remember { mutableStateOf(false) }
+
+    // Room trips for merged-run filtering + ODO lines on cards.
+    var allTrips by remember { mutableStateOf<List<TripEntity>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        tripRepo.allTripsFlow.collect { allTrips = it }
+    }
+    val tripById = remember(allTrips) { allTrips.associateBy { it.id } }
+    val childLegCounts = remember(allTrips) {
+        allTrips.filter { it.mergedIntoId != null }.groupingBy { it.mergedIntoId!! }.eachCount()
+    }
+    // Hide child legs of merged runs so only the consolidated Merged Run shows.
+    // Recordings without a Room record stay visible (never hide user data).
+    val visibleRecordings = remember(savedRecordings, tripById) {
+        savedRecordings.filter { rec ->
+            val roomTrip = tripById[rec.metadata.sessionId]
+            roomTrip == null || roomTrip.mergedIntoId == null
+        }
+    }
 
     // SAF Open Multiple Documents Launcher
     val zipPickerLauncher = rememberLauncherForActivityResult(
@@ -93,7 +113,7 @@ fun RecordingsScreen(
                 Spacer(modifier = Modifier.width(6.dp))
                 Column {
                     Text(
-                        text = "Trips & Recordings (${savedRecordings.size})",
+                        text = "Trips & Recordings (${visibleRecordings.size})",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -168,7 +188,7 @@ fun RecordingsScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        if (savedRecordings.isEmpty()) {
+        if (visibleRecordings.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -202,9 +222,12 @@ fun RecordingsScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(savedRecordings, key = { it.metadata.sessionId }) { rec ->
+                items(visibleRecordings, key = { it.metadata.sessionId }) { rec ->
+                    val roomTrip = tripById[rec.metadata.sessionId]
                     RecordingItemCard(
                         recording = rec,
+                        odoLine = roomTrip?.let { formatOdoLine(it) } ?: "ODO: not recorded",
+                        mergedLegCount = childLegCounts[rec.metadata.sessionId] ?: 0,
                         onClick = { onNavigateToTripDetail(rec.metadata.sessionId) },
                         onShareFile = { file, mimeType -> shareFile(context, file, mimeType) },
                         onRename = { renamingRecording = rec },
@@ -312,6 +335,8 @@ fun RecordingsScreen(
 @Composable
 fun RecordingItemCard(
     recording: SavedRecording,
+    odoLine: String,
+    mergedLegCount: Int,
     onClick: () -> Unit,
     onShareFile: (File, String) -> Unit,
     onRename: () -> Unit,
@@ -379,6 +404,40 @@ fun RecordingItemCard(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp
                 )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // ODO line on every trip card + Merged Run badge when legs are consolidated.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = odoLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CyberCyan,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("odo_line_${meta.sessionId}")
+                )
+                if (mergedLegCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = CyberCyan.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = "Merged Run · $mergedLegCount legs",
+                            color = CyberCyan,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
