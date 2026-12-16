@@ -96,6 +96,121 @@ jobs:
           name: KylaqOBD2Scan-debug-apk
           path: app/build/outputs/apk/debug/*.apk
 
+      # Publish the built APK to the rolling 'latest' release. CI is the only
+      # place the APK exists, so without this step a merged change can never be
+      # installed by anyone. The manifest schema is preserved: only the version
+      # fields and any embedded version strings are bumped.
+      - name: Publish to 'latest' release
+        if: success() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
+          [ -f "$APK" ] || { echo "No APK produced, nothing to publish"; exit 1; }
+          cp "$APK" "$RUNNER_TEMP/KylaqOBD2Scan.apk"
+          SHA256=$(sha256sum "$RUNNER_TEMP/KylaqOBD2Scan.apk" | awk '{print $1}')
+
+          RUN_NUMBER="${{ steps.apk-meta.outputs.run_number }}"
+          NEW_CODE=$((10000 + RUN_NUMBER))
+          NEW_NAME="1.0.${RUN_NUMBER}"
+
+          mkdir -p "$RUNNER_TEMP/old"
+          gh release download latest -p latest.json -D "$RUNNER_TEMP/old" --clobber 2>/dev/null \
+            || echo "No existing latest.json (will create one)"
+
+          NEW_CODE="$NEW_CODE" NEW_NAME="$NEW_NAME" SHA256="$SHA256" \
+          python3 - "$RUNNER_TEMP/old/latest.json" "$RUNNER_TEMP/latest.json" <<'PYMANIFEST'
+          import json, os, sys
+
+          src, dst = sys.argv[1], sys.argv[2]
+          code = int(os.environ["NEW_CODE"])
+          name = os.environ["NEW_NAME"]
+          sha = os.environ["SHA256"]
+          CODE_KEYS = {"versioncode", "version_code", "code", "build", "buildnumber", "build_number"}
+          NAME_KEYS = {"versionname", "version_name", "version", "name", "title"}
+          SHA_KEYS = {"sha256", "sha", "checksum", "hash"}
+
+          try:
+              data = json.load(open(src))
+          except Exception:
+              data = {}
+
+          old_code, old_name = None, None
+
+          def walk(o, top=False):
+              global old_code, old_name
+              if isinstance(o, dict):
+                  for k in list(o):
+                      v, lk = o[k], k.lower()
+                      if isinstance(v, (dict, list)):
+                          walk(v)
+                          continue
+                      if lk in CODE_KEYS and isinstance(v, (int, float)):
+                          old_code = old_code or str(v)
+                          o[k] = code
+                      elif lk in CODE_KEYS and isinstance(v, str):
+                          old_code = old_code or v
+                          o[k] = str(code)
+                      elif lk in NAME_KEYS and isinstance(v, str):
+                          old_name = old_name or v
+                          o[k] = name
+                      elif lk in SHA_KEYS and isinstance(v, str):
+                          o[k] = sha
+              elif isinstance(o, list):
+                  for v in o:
+                      if isinstance(v, (dict, list)):
+                          walk(v)
+
+          walk(data)
+
+          def scrub(o):
+              if isinstance(o, dict):
+                  for k, v in o.items():
+                      if isinstance(v, (dict, list)):
+                          scrub(v)
+                      elif isinstance(v, str):
+                          s = v
+                          if old_name:
+                              s = s.replace(old_name, name)
+                          if old_code:
+                              s = s.replace(old_code, str(code))
+                          o[k] = s
+              elif isinstance(o, list):
+                  for v in o:
+                      scrub(v)
+
+          scrub(data)
+          if not data:
+              data = {
+                  "versionCode": code,
+                  "versionName": name,
+                  "apkUrl": "https://github.com/"
+                  + os.environ.get("GITHUB_REPOSITORY", "")
+                  + "/releases/download/latest/KylaqOBD2Scan.apk",
+                  "sha256": sha,
+              }
+          json.dump(data, open(dst, "w"), indent=2)
+          print(json.dumps(data, indent=2))
+          PYMANIFEST
+
+          gh release upload latest "$RUNNER_TEMP/KylaqOBD2Scan.apk" "$RUNNER_TEMP/latest.json" --clobber
+          gh release edit latest \
+            --title "Latest build (${NEW_NAME}, code ${NEW_CODE})" \
+            --notes "Build ${NEW_NAME} (versionCode ${NEW_CODE}) from \`main\` @ ${{ steps.apk-meta.outputs.sha_short }} (CI run #${RUN_NUMBER}).
+
+          **Install:** download \`KylaqOBD2Scan.apk\` below and open it to sideload. This
+          build has no in-app updater, so updates are manual.
+
+          SHA-256: \`${SHA256}\`"
+
+          # Report what was published so the manifest is verifiable via the API.
+          BODY=$(printf 'Published %s (code %s) from %s\n\nlatest.json:\n```json\n%s\n```\n\nSHA-256: %s' \
+            "$NEW_NAME" "$NEW_CODE" "${{ steps.apk-meta.outputs.sha_short }}" \
+            "$(cat "$RUNNER_TEMP/latest.json")" "$SHA256")
+          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            -f body="$BODY" >/dev/null || echo "publish comment failed (non-fatal)"
+
       - name: Build summary
         run: |
           echo "| Property | Value |" >> $GITHUB_STEP_SUMMARY
