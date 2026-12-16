@@ -213,3 +213,14 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
         )
     }
 }
+
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // Merged-run consolidation + odometer/distance tracking for trip cards.
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `mergedIntoId` TEXT")
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `startOdometerKm` REAL")
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `endOdometerKm` REAL")
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `distanceKm` REAL NOT NULL DEFAULT 0.0")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_trips_mergedIntoId` ON `trips` (`mergedIntoId`)")
+    }
+}

@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.data.db.TripRepository
+import com.example.data.db.integrateDistanceKm
 import com.example.data.db.entities.RawLogEntity
 import com.example.data.db.entities.TelemetrySampleEntity
 import com.example.data.db.entities.TripEntity
@@ -112,6 +113,7 @@ class RecordingManager(
 
         // Asynchronously insert initial Trip record in Room
         CoroutineScope(Dispatchers.IO).launch {
+            val startOdometerKm = vehicleId?.let { tripRepository.getVehicleOdometerKm(it) }
             tripRepository.insertTrip(
                 TripEntity(
                     id = sessionId,
@@ -121,7 +123,8 @@ class RecordingManager(
                     protocolName = protocolName,
                     startTimeUtc = nowUtc,
                     startTimestamp = sessionStartTimestamp,
-                    status = "RECORDING"
+                    status = "RECORDING",
+                    startOdometerKm = startOdometerKm
                 )
             )
         }
@@ -207,6 +210,15 @@ class RecordingManager(
         val detectedEcus = txList.mapNotNull { it.canRxId.takeIf { id -> id.isNotBlank() } }.distinct().joinToString(", ").ifBlank { "7E8" }
         val durationSec = maxOf(1L, (endTimestamp - sessionStartTimestamp) / 1000)
 
+        // Distance (km) integrated from synchronized speed samples + odometer snapshot.
+        val speedSamples = sampleList.mapNotNull { s ->
+            val speed = s.speedKmh ?: return@mapNotNull null
+            s.timestampMonotonic to speed
+        }
+        val distanceKm = integrateDistanceKm(speedSamples)
+        val startOdometerKm = metadata.vehicleId?.let { tripRepository.getVehicleOdometerKm(it) }
+        val endOdometerKm = startOdometerKm?.let { it + distanceKm }
+
         // Save complete entities into Room Database
         val tripEntity = TripEntity(
             id = metadata.sessionId,
@@ -227,7 +239,10 @@ class RecordingManager(
             maxCoolantC = maxCoolant,
             avgVoltageV = avgVolt,
             detectedEcus = detectedEcus,
-            healthScore = 100
+            healthScore = 100,
+            startOdometerKm = startOdometerKm,
+            endOdometerKm = endOdometerKm,
+            distanceKm = distanceKm
         )
         tripRepository.insertTrip(tripEntity)
 

@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.net.Uri
 import com.example.data.db.TripRepository
+import com.example.data.db.integrateDistanceKm
 import com.example.data.db.entities.TelemetrySampleEntity
 import com.example.data.db.entities.TripEntity
 import com.example.model.RecordingMetadata
@@ -214,6 +215,13 @@ object ZipImporter {
             val avgVolt = if (voltList.isNotEmpty()) voltList.average() else 0.0
             val detectedEcus = txEntities.mapNotNull { it.canRxId.takeIf { id -> id.isNotBlank() } }.distinct().joinToString(", ").ifBlank { "7E8" }
 
+            // Distance (km) integrated from imported speed samples (PID 0D).
+            val speedSamples = txEntities.filter { it.pid.equals("0D", ignoreCase = true) }.mapNotNull { tx ->
+                val speed = tx.decodedValue ?: return@mapNotNull null
+                tx.timestampMonotonic to speed
+            }
+            val distanceKm = integrateDistanceKm(speedSamples)
+
             val tripEntity = TripEntity(
                 id = sessionId,
                 title = sessionName,
@@ -233,7 +241,8 @@ object ZipImporter {
                 maxCoolantC = maxCoolant,
                 avgVoltageV = avgVolt,
                 detectedEcus = detectedEcus,
-                healthScore = 100
+                healthScore = 100,
+                distanceKm = distanceKm
             )
             tripRepository.insertTrip(tripEntity)
 

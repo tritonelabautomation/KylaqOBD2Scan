@@ -11,7 +11,8 @@ import androidx.room.PrimaryKey
     tableName = "trips",
     indices = [
         Index(value = ["startTimeUtc"]),
-        Index(value = ["status"])
+        Index(value = ["status"]),
+        Index(value = ["mergedIntoId"])
     ]
 )
 data class TripEntity(
@@ -36,7 +37,15 @@ data class TripEntity(
     val avgVoltageV: Double = 0.0,
     val detectedEcus: String = "7E8", // Comma-separated CAN IDs e.g. "7E8, 7E9"
     val healthScore: Int = 100, // 0-100 score
-    val notes: String = ""
+    val notes: String = "",
+    // Merged-run consolidation: non-null when this leg is hidden behind a parent
+    // consolidated "Merged Run" trip. Lists must filter mergedIntoId != null out.
+    val mergedIntoId: String? = null,
+    // Odometer snapshot (km) at trip start/end; null when vehicle odometer unknown.
+    val startOdometerKm: Double? = null,
+    val endOdometerKm: Double? = null,
+    // Distance driven (km) integrated from speed samples; 0.0 when unknown.
+    val distanceKm: Double = 0.0
 )
 
 /**
