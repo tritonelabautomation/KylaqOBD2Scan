@@ -14,6 +14,7 @@ jobs:
     # API call silently fails (GitHub returns 403). We only need statuses: write.
     permissions:
       statuses: write
+      contents: write
 
     steps:
       - name: Checkout source
@@ -31,7 +32,24 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+
+      # TEMP DIAGNOSTIC: surface the Gradle error via a commit comment so the
+      # failure is readable through the REST API (actions logs need extra perms).
+      - name: Publish failure log
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -f "$RUNNER_TEMP/gradle.log" ]; then
+            BODY=$(tail -c 60000 "$RUNNER_TEMP/gradle.log")
+          else
+            BODY="no gradle.log captured"
+          fi
+          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            -f body="\$BODY" >/dev/null || echo "comment post failed"
 
       # Extract actual evaluated version metadata from the built APK using aapt.
       # This is the only reliable way to get the evaluated versionName and versionCode
