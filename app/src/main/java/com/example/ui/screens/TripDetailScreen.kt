@@ -390,6 +390,7 @@ private fun fmt1(value: Double?): String =
 private fun fmtInt(value: Double?): String =
     if (value == null) "—" else String.format(java.util.Locale.US, "%.0f", value)
 
+@Composable
 private fun DetailRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
