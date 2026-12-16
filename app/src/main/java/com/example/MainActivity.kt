@@ -33,12 +33,16 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.bluetooth.ConnectionState
+import com.example.data.db.entities.ServiceRecordEntity
 import com.example.ui.screens.*
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 sealed class Screen(val route: String, val title: String, val icon: ImageVector) {
     object Dashboard : Screen("dashboard", "Dashboard", Icons.Default.Speed)
@@ -270,12 +274,34 @@ fun MainApp(viewModel: MainViewModel) {
                 val vehicleId = backStackEntry.arguments?.getString("vehicleId")
                 val allVehicles by viewModel.recordingManager.tripRepository.allVehiclesFlow.collectAsState(initial = emptyList())
                 val vehicle = allVehicles.find { it.id == vehicleId }
+                val serviceRecords by viewModel.recordingManager.tripRepository
+                    .getServiceRecordsForVehicle(vehicleId.orEmpty())
+                    .collectAsState(initial = emptyList())
+                val serviceRecordScope = rememberCoroutineScope()
                 com.example.ui.screens.VehicleProfileScreen(
                     vehicle = vehicle,
                     catalogRepository = viewModel.catalogRepository,
                     onBack = { navController.popBackStack() },
                     onNavigateToDtc = { navController.navigate(Screen.DtcScanner.route) },
-                    onNavigateToPidScanner = { navController.navigate(Screen.PidScanner.route) }
+                    onNavigateToPidScanner = { navController.navigate(Screen.PidScanner.route) },
+                    serviceRecords = serviceRecords,
+                    onSaveServiceRecord = { title, description, mileage ->
+                        vehicle?.let { selectedVehicle ->
+                            serviceRecordScope.launch {
+                                val now = Date()
+                                viewModel.recordingManager.tripRepository.insertServiceRecord(
+                                    ServiceRecordEntity(
+                                        vehicleId = selectedVehicle.id,
+                                        timestamp = now.time,
+                                        dateString = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(now),
+                                        title = title,
+                                        description = description,
+                                        mileage = mileage
+                                    )
+                                )
+                            }
+                        }
+                    }
                 )
             }
             
