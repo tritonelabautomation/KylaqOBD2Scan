@@ -30,6 +30,8 @@ import androidx.core.content.FileProvider
 import com.example.data.db.entities.AiAnalysisEntity
 import com.example.data.db.entities.RawLogEntity
 import com.example.data.db.entities.TelemetrySampleEntity
+import com.example.data.TripConsolidation
+import com.example.data.TripPresentation
 import com.example.data.db.entities.TripEntity
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.MainViewModel
@@ -61,6 +63,13 @@ fun TripDetailScreen(
     var rawLogs by remember { mutableStateOf<List<RawLogEntity>>(emptyList()) }
     var aiAnalysis by remember { mutableStateOf<AiAnalysisEntity?>(null) }
     var isAnalyzing by remember { mutableStateOf(false) }
+    var showConsolidateDialog by remember { mutableStateOf(false) }
+    var showOdometerDialog by remember { mutableStateOf(false) }
+    val allTrips by tripRepo.allTripsFlow.collectAsState(initial = emptyList())
+    val consolidatedChildren by tripRepo.getChildrenForParentFlow(tripId).collectAsState(initial = emptyList())
+    val consolidationSummary = remember(trip, consolidatedChildren) {
+        trip?.let { TripConsolidation.summarize(it, consolidatedChildren) }
+    }
 
     var selectedTab by remember { mutableStateOf(TripDetailTab.OVERVIEW) }
     var rawFilter by remember { mutableStateOf("ALL") }
@@ -92,6 +101,12 @@ fun TripDetailScreen(
                     }
                 },
                 actions = {
+                    TextButton(onClick = { showOdometerDialog = true }, enabled = trip != null) {
+                        Text("Odometer", color = CyberCyan, fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { showConsolidateDialog = true }, enabled = trip != null) {
+                        Text("Consolidate", color = CyberCyan, fontSize = 12.sp)
+                    }
                     IconButton(
                         onClick = {
                             coroutineScope.launch {
@@ -162,7 +177,13 @@ fun TripDetailScreen(
 
             when (selectedTab) {
                 TripDetailTab.OVERVIEW -> {
-                    TripOverviewView(trip = trip, sampleCount = samples.size, rawCount = rawLogs.size, analysis = aiAnalysis)
+                    TripOverviewView(
+                        trip = trip,
+                        sampleCount = samples.size,
+                        rawCount = rawLogs.size,
+                        analysis = aiAnalysis,
+                        summary = consolidationSummary
+                    )
                 }
                 TripDetailTab.TRENDS -> {
                     TripTrendsView(
@@ -208,6 +229,59 @@ fun TripDetailScreen(
             }
         }
     }
+
+    if (showOdometerDialog && trip != null) {
+        OdometerEditorDialog(
+            startOdometerKm = consolidationSummary?.startOdometerKm,
+            endOdometerKm = consolidationSummary?.endOdometerKm,
+            onDismiss = { showOdometerDialog = false },
+            onSave = { startKm, endKm ->
+                coroutineScope.launch {
+                    try {
+                        val currentTrip = trip ?: return@launch
+                        if (consolidatedChildren.isEmpty()) {
+                            tripRepo.updateTrip(currentTrip.copy(startOdometerKm = startKm, endOdometerKm = endKm))
+                        } else {
+                            // Consolidated parents are kept as the earliest leg; write the
+                            // cluster endpoints onto the first and last stored legs.
+                            tripRepo.updateTrip(currentTrip.copy(startOdometerKm = startKm))
+                            consolidatedChildren.maxByOrNull { it.startTimestamp }?.let { lastLeg ->
+                                tripRepo.updateTrip(lastLeg.copy(endOdometerKm = endKm))
+                            }
+                        }
+                        trip = tripRepo.getTripById(tripId)
+                        showOdometerDialog = false
+                        Toast.makeText(context, "Cluster odometer saved", Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Could not save odometer: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+
+    if (showConsolidateDialog && trip != null) {
+        ConsolidateTripsDialog(
+            candidates = TripPresentation.parentsOnly(allTrips).filter { candidate ->
+                candidate.id != tripId && candidate.startTimestamp >= (trip?.startTimestamp ?: Long.MIN_VALUE) &&
+                    allTrips.none { it.mergedIntoId == candidate.id }
+            },
+            existingChildren = consolidatedChildren,
+            onDismiss = { showConsolidateDialog = false },
+            onSave = { childIds, removedIds ->
+                coroutineScope.launch {
+                    try {
+                        tripRepo.linkTripChildren(tripId, childIds)
+                        removedIds.forEach { tripRepo.unlinkTripChild(tripId, it) }
+                        showConsolidateDialog = false
+                        Toast.makeText(context, "Trip legs consolidated; original recordings retained", Toast.LENGTH_LONG).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Could not consolidate trips: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -215,7 +289,8 @@ private fun TripOverviewView(
     trip: TripEntity?,
     sampleCount: Int,
     rawCount: Int,
-    analysis: AiAnalysisEntity?
+    analysis: AiAnalysisEntity?,
+    summary: com.example.data.ConsolidatedTripSummary?
 ) {
     if (trip == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -264,6 +339,25 @@ private fun TripOverviewView(
                             fontSize = 12.sp,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = DarkSurface
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("TRIP CONSOLIDATION & CLUSTER ODOMETER", color = TextSecondaryDark, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    DetailRow("Start odometer", TripPresentation.formatOdometer(summary?.startOdometerKm))
+                    DetailRow("End odometer", TripPresentation.formatOdometer(summary?.endOdometerKm))
+                    DetailRow("Distance", TripPresentation.formatOdometerDelta(summary?.startOdometerKm, summary?.endOdometerKm))
+                    DetailRow("Consolidated legs", "${summary?.legCount ?: 1}")
+                    if ((summary?.legCount ?: 1) > 1) {
+                        DetailRow("Combined duration", "${(summary?.totalDurationSeconds ?: trip.durationSeconds) / 60}m ${(summary?.totalDurationSeconds ?: trip.durationSeconds) % 60}s")
                     }
                 }
             }

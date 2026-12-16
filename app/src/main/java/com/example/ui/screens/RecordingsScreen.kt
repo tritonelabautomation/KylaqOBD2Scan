@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import com.example.data.SavedRecording
+import com.example.data.TripListItems
 import com.example.data.db.StorageStats
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.MainViewModel
@@ -43,7 +44,8 @@ fun RecordingsScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val savedRecordings by viewModel.savedRecordings.collectAsState()
-    val isRecording by viewModel.isRecording.collectAsState()
+    val trips by viewModel.recordingManager.tripRepository.allTripsFlow.collectAsState(initial = emptyList())
+    val tripItems = remember(trips, savedRecordings) { TripListItems.build(trips, savedRecordings) }
     val isImporting by viewModel.isImporting.collectAsState()
     val importStatusMessage by viewModel.importStatusMessage.collectAsState()
     val tripRepo = viewModel.recordingManager.tripRepository
@@ -93,7 +95,7 @@ fun RecordingsScreen(
                 Spacer(modifier = Modifier.width(6.dp))
                 Column {
                     Text(
-                        text = "Trips & Recordings (${savedRecordings.size})",
+                        text = "Trips & Recordings (${tripItems.size})",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -168,7 +170,7 @@ fun RecordingsScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        if (savedRecordings.isEmpty()) {
+        if (tripItems.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -202,13 +204,13 @@ fun RecordingsScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(savedRecordings, key = { it.metadata.sessionId }) { rec ->
-                    RecordingItemCard(
-                        recording = rec,
-                        onClick = { onNavigateToTripDetail(rec.metadata.sessionId) },
-                        onShareFile = { file, mimeType -> shareFile(context, file, mimeType) },
-                        onRename = { renamingRecording = rec },
-                        onDelete = { deletingRecording = rec }
+                items(tripItems, key = { it.id }) { item ->
+                    TripHistoryItemCard(
+                        item = item,
+                        onClick = { onNavigateToTripDetail(item.id) },
+                        onRename = { item.recording?.let { renamingRecording = it } },
+                        onDelete = { item.recording?.let { deletingRecording = it } },
+                        onShare = { file, mimeType -> shareFile(context, file, mimeType) }
                     )
                 }
             }

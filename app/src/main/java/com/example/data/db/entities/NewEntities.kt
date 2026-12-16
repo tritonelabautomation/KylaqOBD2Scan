@@ -1,5 +1,6 @@
 package com.example.data.db.entities
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Index
@@ -68,9 +69,21 @@ data class ServiceRecordEntity(
     val vehicleId: String,
     val timestamp: Long,
     val dateString: String,
+    /** Selected service task label, or the owner's custom task text. */
     val title: String,
+    /** Free-text work description / parts / notes - distinct from the task selection. */
     val description: String,
-    val mileage: Int?
+    val mileage: Int?,
+    /** ServiceTaskCatalog id; null for pre-MIGRATION_8_9 records. */
+    val taskId: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val isCustomTask: Boolean = false,
+    /** Invoice amount actually charged. Null = not entered, never 0. */
+    val invoiceCostRupees: Double? = null,
+    /** Persistable content URI of the attached PDF invoice. */
+    val invoicePdfUri: String? = null,
+    /** Human-readable DISPLAY_NAME of the attached PDF. */
+    val invoicePdfName: String? = null
 )
 
 

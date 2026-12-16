@@ -213,3 +213,26 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
         )
     }
 }
+
+/**
+ * v8 -> v9: consolidated trips, honest per-trip odometer endpoints and service-inspection
+ * invoice metadata.
+ *
+ * Every column is nullable (or has a safe default), so all existing v8 rows survive with
+ * their original values intact. The original `title`/`description`/`mileage` columns keep
+ * their meaning for pre-v9 service records; the new columns only add information.
+ */
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `mergedIntoId` TEXT")
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `startOdometerKm` REAL")
+        db.execSQL("ALTER TABLE `trips` ADD COLUMN `endOdometerKm` REAL")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_trips_mergedIntoId` ON `trips` (`mergedIntoId`)")
+
+        db.execSQL("ALTER TABLE `service_records` ADD COLUMN `taskId` TEXT")
+        db.execSQL("ALTER TABLE `service_records` ADD COLUMN `isCustomTask` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `service_records` ADD COLUMN `invoiceCostRupees` REAL")
+        db.execSQL("ALTER TABLE `service_records` ADD COLUMN `invoicePdfUri` TEXT")
+        db.execSQL("ALTER TABLE `service_records` ADD COLUMN `invoicePdfName` TEXT")
+    }
+}

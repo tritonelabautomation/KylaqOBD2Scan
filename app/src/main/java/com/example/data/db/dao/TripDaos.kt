@@ -12,6 +12,31 @@ interface TripDao {
     @Query("SELECT * FROM trips ORDER BY startTimestamp DESC")
     suspend fun getAllTrips(): List<TripEntity>
 
+    /** Main history: consolidated parent rows plus ordinary trips, never hidden child legs. */
+    @Query("SELECT * FROM trips WHERE mergedIntoId IS NULL ORDER BY startTimestamp DESC")
+    fun getParentTripsFlow(): Flow<List<TripEntity>>
+
+    @Query("SELECT * FROM trips WHERE mergedIntoId IS NULL ORDER BY startTimestamp DESC")
+    suspend fun getParentTrips(): List<TripEntity>
+
+    /** Retained legs are available from the detail view without duplicating them in history. */
+    @Query("SELECT * FROM trips WHERE mergedIntoId = :parentId ORDER BY startTimestamp ASC")
+    fun getChildrenForParentFlow(parentId: String): Flow<List<TripEntity>>
+
+    @Query("SELECT * FROM trips WHERE mergedIntoId = :parentId ORDER BY startTimestamp ASC")
+    suspend fun getChildrenForParent(parentId: String): List<TripEntity>
+
+    /** Linking only marks child rows; their original telemetry and trip metrics remain intact. */
+    @Query("UPDATE trips SET mergedIntoId = :parentId WHERE id IN (:childIds) AND id != :parentId AND (mergedIntoId IS NULL OR mergedIntoId = :parentId)")
+    suspend fun linkChildren(parentId: String, childIds: List<String>): Int
+
+    @Query("UPDATE trips SET mergedIntoId = NULL WHERE id = :childId AND mergedIntoId = :parentId")
+    suspend fun unlinkChild(parentId: String, childId: String)
+
+    /** If a parent is deleted, release its legs back into the top-level history. */
+    @Query("UPDATE trips SET mergedIntoId = NULL WHERE mergedIntoId = :parentId")
+    suspend fun releaseChildren(parentId: String)
+
     @Query("SELECT * FROM trips WHERE id = :tripId LIMIT 1")
     suspend fun getTripById(tripId: String): TripEntity?
 

@@ -11,7 +11,8 @@ import androidx.room.PrimaryKey
     tableName = "trips",
     indices = [
         Index(value = ["startTimeUtc"]),
-        Index(value = ["status"])
+        Index(value = ["status"]),
+        Index(value = ["mergedIntoId"])
     ]
 )
 data class TripEntity(
@@ -36,7 +37,13 @@ data class TripEntity(
     val avgVoltageV: Double = 0.0,
     val detectedEcus: String = "7E8", // Comma-separated CAN IDs e.g. "7E8, 7E9"
     val healthScore: Int = 100, // 0-100 score
-    val notes: String = ""
+    val notes: String = "",
+    /** Consolidation parent. Null = shown in the main trip history. Added MIGRATION_8_9. */
+    val mergedIntoId: String? = null,
+    /** Cluster odometer at trip start (km). Null = never captured -> UI shows "--". */
+    val startOdometerKm: Double? = null,
+    /** Cluster odometer at trip end (km). Null = never captured -> UI shows "--". */
+    val endOdometerKm: Double? = null
 )
 
 /**

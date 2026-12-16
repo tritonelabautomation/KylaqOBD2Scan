@@ -29,7 +29,33 @@ class TripRepository(context: Context) {
 
     private val ruleBasedEngine: AiAnalysisEngine = RuleBasedAnalysisEngine()
 
+    /** Complete raw history; child rows are retained for audit and calculations. */
     val allTripsFlow: Flow<List<TripEntity>> = tripDao.getAllTripsFlow()
+    /** User-facing list: consolidated children are not duplicate top-level trips. */
+    val parentTripsFlow: Flow<List<TripEntity>> = tripDao.getParentTripsFlow()
+
+    fun getChildrenForParentFlow(parentId: String): Flow<List<TripEntity>> =
+        tripDao.getChildrenForParentFlow(parentId)
+
+    suspend fun getChildrenForParent(parentId: String): List<TripEntity> = withContext(Dispatchers.IO) {
+        tripDao.getChildrenForParent(parentId)
+    }
+
+    suspend fun getAllTrips(): List<TripEntity> = withContext(Dispatchers.IO) {
+        tripDao.getAllTrips()
+    }
+
+    suspend fun linkTripChildren(parentId: String, childIds: List<String>) = withContext(Dispatchers.IO) {
+        require(parentId.isNotBlank()) { "Parent trip id is required" }
+        val parent = tripDao.getTripById(parentId) ?: error("Parent trip does not exist")
+        require(parent.mergedIntoId.isNullOrBlank()) { "A consolidated child cannot be used as a parent" }
+        val safeChildren = childIds.distinct().filter { it.isNotBlank() && it != parentId }
+        if (safeChildren.isEmpty()) 0 else tripDao.linkChildren(parentId, safeChildren)
+    }
+
+    suspend fun unlinkTripChild(parentId: String, childId: String) = withContext(Dispatchers.IO) {
+        tripDao.unlinkChild(parentId, childId)
+    }
     val allVehiclesFlow: Flow<List<VehicleEntity>> = newEntitiesDao.getAllVehicles()
     val protocolTestResultsFlow: Flow<List<ProtocolTestResultEntity>> = newEntitiesDao.getProtocolTestResults()
     val dtcRecordsFlow: Flow<List<DtcRecordEntity>> = newEntitiesDao.getDtcRecords()
@@ -162,6 +188,7 @@ class TripRepository(context: Context) {
     }
 
     suspend fun deleteTrip(tripId: String) = withContext(Dispatchers.IO) {
+        tripDao.releaseChildren(tripId)
         tripDao.deleteTripById(tripId)
         sampleDao.deleteSamplesForTrip(tripId)
         rawLogDao.deleteRawLogsForTrip(tripId)
