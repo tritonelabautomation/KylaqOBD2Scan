@@ -35,8 +35,12 @@ object AutoRecordPolicy {
      */
     const val START_STOP_GRACE_MS = 300_000L
 
-    /** Ignition genuinely off (no fresh readings at all): one minute, then save the trip. */
-    const val ENGINE_OFF_GRACE_MS = 60_000L
+    /**
+     * No fresh readings at all (ignition off, or the link is lost): five minutes, then save the trip.
+     * Saving does not split a drive: it goes on in the same trip when the engine runs again within 120
+     * minutes ([com.example.data.SessionRecoveryPolicy.RESUME_WINDOW_MS]).
+     */
+    const val ENGINE_OFF_GRACE_MS = 300_000L
 
     /**
      * A session younger than this is never auto-stopped (owner 2026-09-21: a 31 km drive

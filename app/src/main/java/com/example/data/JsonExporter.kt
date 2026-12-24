@@ -11,7 +11,9 @@ object JsonExporter {
         file: File,
         metadata: RecordingMetadata,
         transactions: List<TransactionRecord>
-    ) {
+    ) = exportToJson(file, metadata, TripRows.of(transactions))
+
+    fun exportToJson(file: File, metadata: RecordingMetadata, transactions: TripRows<TransactionRecord>) {
         file.parentFile?.mkdirs()
 
         val metaObj = JSONObject().apply {
@@ -54,8 +56,8 @@ object JsonExporter {
                 writer.write("  \"sessionMetadata\": ")
                 writer.write(metaObj.toString(2))
                 writer.write(",\n  \"transactions\": [\n")
-                for (idx in transactions.indices) {
-                    val tx = transactions[idx]
+                transactions.read { rows -> for ((idx, tx) in rows.withIndex()) {
+                    if (idx > 0) writer.write(",\n")
                     val txObj = JSONObject().apply {
                         put("id", tx.id)
                         put(
@@ -83,10 +85,8 @@ object JsonExporter {
                     }
                     writer.write("    ")
                     writer.write(txObj.toString())
-                    if (idx < transactions.lastIndex) writer.write(",")
-                    writer.write("\n")
-                    if (idx % 5000 == 0) writer.flush()
-                }
+                } }
+                if (transactions.size > 0) writer.write("\n")
                 writer.write("  ]\n}\n")
             }
         }

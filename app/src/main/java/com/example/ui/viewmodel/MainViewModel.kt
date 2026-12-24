@@ -720,7 +720,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val journalSample = recordingManager.journal.sampleFile(sessionId)
 
         val sFile = if (sampleCsv.exists() && sampleCsv.length() > 0) sampleCsv else if (journalSample.exists() && journalSample.length() > 0) journalSample else null
-        if (sFile != null && sFile.length() > 0) {
+        // Every wide row repeats all values: for a very long trip the transactions are the smaller source.
+        val hasTx = txCsv.length() > 0 || journalTx.length() > 0
+        if (sFile != null && sFile.length() > 0 && (sFile.length() < 15_000_000L || !hasTx)) {
             val points = mutableListOf<com.example.analysis.TripFuelSummary.SamplePoint>()
             runCatching {
                 com.example.data.CsvExporter.readSamplesFromCsv(sFile).forEach { s ->
@@ -847,6 +849,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var wasRecording = false
             recordingManager.isRecording.collect { recording ->
                 if (recording && !wasRecording) {
+                    stopInitiatedHere = false
+                    insightsPersistedForRecording = false
                     _recordingDurationSeconds.value = 0L
                     recordingTimerJob?.cancel()
                     recordingTimerJob = viewModelScope.launch {
@@ -1749,14 +1753,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         autoRecordEnabled = settingsRepository.autoRecord.value,
                         engineOffSinceMs = engineOffSinceMs,
                         nowMs = now,
-                        sessionAgeMs = recordingManager.currentSessionAgeMs(now)
+                        sessionAgeMs = recordingManager.currentSessionAgeMs()
                     )
                 ) {
                     // Resume, not reopen: a drive cut off by a process death moments ago
                     // continues in its own session - one drive, one trip.
                     com.example.service.AutoRecordPolicy.Decision.START_RECORDING ->
                         recordingManager.startOrResumeRecording()
-                    com.example.service.AutoRecordPolicy.Decision.STOP_RECORDING -> stopRecording()
+                    com.example.service.AutoRecordPolicy.Decision.STOP_RECORDING -> stopRecording(continuable = true)
                     com.example.service.AutoRecordPolicy.Decision.NONE -> Unit
                 }
                 engineOffSinceMs = com.example.service.AutoRecordPolicy.nextEngineOffSince(
@@ -1869,9 +1873,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // a tick earlier. Re-doing the UI-side reset then would wipe the ride X-ray of a drive that
         // is already being recorded and restart the duration timer at zero.
         if (recordingManager.isRecording.value) return
-        // Fresh ride X-ray for this recording; the owner's mode tag (D/S/M) carries over.
-        obdScheduler.rideRecorder.reset()
-        insightsPersistedForRecording = false
         recordingManager.startRecording(
             vehicleName = vehicleName.value,
             vehicleId = _activeVehicleId.value,  // FIX: Pass vehicleId for proper association
@@ -2111,7 +2112,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return known[code.uppercase()] ?: "Diagnostic Trouble Code ($code)"
     }
 
-    fun stopRecording() {
+    fun stopRecording(continuable: Boolean = false) {
         stopInitiatedHere = true
         viewModelScope.launch {
             recordingTimerJob?.cancel()
@@ -2120,7 +2121,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 insightsPersistedForRecording = true
                 persistDriveInsights()
             }
-            recordingManager.stopRecording()
+            recordingManager.stopRecording(continuable)
             cloudBackupManager.requestBackup()
             // A finished stop can reveal older orphaned raw logs (or fail partially) -
             // keep the recovery banner in Trips & Recordings up to date.

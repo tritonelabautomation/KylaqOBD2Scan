@@ -83,6 +83,14 @@ interface TelemetrySampleDao {
     @Query("SELECT * FROM telemetry_samples WHERE tripId = :tripId ORDER BY sequence ASC")
     suspend fun getSamplesForTrip(tripId: String): List<TelemetrySampleEntity>
 
+    /** All values of a very long trip without the texts, which take most of the memory. */
+    @Query(
+        "SELECT id, tripId, timestamp, '' AS timestampUtc, '' AS ecuCanId, pid, '' AS parameterName, '' AS rawHex, " +
+            "numericValue, '' AS displayValue, '' AS unit, '' AS quality, sequence, altitudeM " +
+            "FROM telemetry_samples WHERE tripId = :tripId AND numericValue IS NOT NULL ORDER BY sequence ASC"
+    )
+    suspend fun getValuesForTrip(tripId: String): List<TelemetrySampleEntity>
+
     @Query("SELECT * FROM telemetry_samples WHERE tripId = :tripId AND pid = :pid ORDER BY sequence ASC")
     suspend fun getSamplesForPid(tripId: String, pid: String): List<TelemetrySampleEntity>
 

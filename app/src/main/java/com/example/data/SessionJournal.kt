@@ -59,6 +59,8 @@ class SessionJournal(private val journalDir: File) {
         const val TYRE_SUFFIX = com.example.tyre.TyreTripLog.SUFFIX
         const val META_SUFFIX = ".meta"
         const val FINISHED_SUFFIX = ".finished"
+        /** In the finished marker of a trip that may go on: the last moment its engine ran. */
+        private const val ENGINE_ON_KEY = "lastEngineOnMillis"
 
         private val SUFFIXES = listOf(TX_SUFFIX, SAMPLE_SUFFIX, ROUTE_SUFFIX, TYRE_SUFFIX, META_SUFFIX, FINISHED_SUFFIX)
 
@@ -209,13 +211,14 @@ class SessionJournal(private val journalDir: File) {
      * Marks the session cleanly finished. Only `stopRecording()` calls this, so the ABSENCE of
      * the marker is what identifies a session the process died during.
      */
-    fun markFinished(id: String, endMillis: Long) {
+    fun markFinished(id: String, endMillis: Long, lastEngineOnMillis: Long? = null) {
         try {
             FileWriter(finishedFile(id), false).use { w ->
                 w.write("endTime=${RecordTime.stamp(endMillis)}\n")
                 w.write("endEpochMillis=$endMillis\n")
                 w.write("timeZone=${RecordTime.zoneLabel()} ${RecordTime.offsetLabel(endMillis)}\n")
                 w.write("writeFailures=$failures\n")
+                lastEngineOnMillis?.let { w.write("$ENGINE_ON_KEY=$it\n") }
                 w.flush()
             }
         } catch (e: Exception) {
@@ -246,6 +249,8 @@ class SessionJournal(private val journalDir: File) {
         if (!txFile(id).exists()) return open(metadata)
         close()
         return try {
+            finishedFile(id).delete()
+            listOf(txFile(id), sampleFile(id), routeFile(id)).forEach(::endLastLine)
             txWriter = FileWriter(txFile(id), true).apply { flush() }
             sampleWriter = FileWriter(sampleFile(id), true).apply { flush() }
             routeWriter = FileWriter(routeFile(id), true).apply { flush() }
@@ -256,6 +261,31 @@ class SessionJournal(private val journalDir: File) {
             false
         }
     }
+
+    /** A kill in the middle of a write leaves half a row. The next row must not be glued to it. */
+    private fun endLastLine(file: File) {
+        if (file.length() == 0L) return
+        val last = java.io.RandomAccessFile(file, "r").use { it.seek(file.length() - 1); it.read() }
+        if (last != '\n'.code) file.appendText("\n")
+    }
+
+    /** The trip recorded last. An older one must never go on after it: its rows would be out of order. */
+    fun newestSession(): String? = journalDir.listFiles().orEmpty()
+        .filter { it.name.endsWith(TX_SUFFIX) && hasRows(it) }
+        .maxByOrNull { it.lastModified() }?.let { sessionIdOf(it.name) }
+
+    /** Cut off, or ended by itself, at most 120 minutes ago. A trip stopped by the user stays closed. */
+    fun canContinue(id: String, nowMs: Long): Boolean {
+        val finished = finishedFile(id)
+        val since = if (!finished.exists()) txFile(id).lastModified()
+        else runCatching { finished.readLines() }.getOrDefault(emptyList())
+            .firstOrNull { it.startsWith("$ENGINE_ON_KEY=") }?.substringAfter('=')?.toLongOrNull() ?: return false
+        return SessionRecoveryPolicy.isResumable(nowMs - since)
+    }
+
+    private fun hasRows(tx: File): Boolean = SessionRecoveryPolicy.hasDataRow(
+        tx.length(), runCatching { tx.useLines { it.take(2).count() } }.getOrDefault(0)
+    )
 
     /** Live writer state, so a supervisor can belt a recording whose journal died. */
     val isOpenNow: Boolean get() = txWriter != null
@@ -274,7 +304,7 @@ class SessionJournal(private val journalDir: File) {
                 tx.exists() && !finishedFile(id).exists() &&
                     // A header-only journal is a session that never got an ECU response: nothing
                     // to rebuild, and rebuilding it would invent an empty trip.
-                    SessionRecoveryPolicy.hasDataRow(tx.length(), runCatching { tx.readLines().size }.getOrDefault(0))
+                    hasRows(tx)
             }
             .sortedByDescending { txFile(it).lastModified() }
     }

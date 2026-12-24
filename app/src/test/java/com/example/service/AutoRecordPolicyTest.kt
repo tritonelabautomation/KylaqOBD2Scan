@@ -199,7 +199,7 @@ class AutoRecordPolicyTest {
             repeat(60) { now += 2_000; tick(rpmZero) }
         }
         // Parks: the adapter stops answering, so the readings go stale.
-        repeat(40) { now += 2_000; tick(noReading) }
+        repeat(160) { now += 2_000; tick(noReading) }
 
         assertEquals("one drive, one session", 1, started)
         assertEquals("saved once, when he parked", 1, stopped)
@@ -213,7 +213,7 @@ class AutoRecordPolicyTest {
         // grace windows cover real ends of drive; MIN_SESSION_MS covers false ones at
         // the start.
         val now = 5_000_000L
-        val offSince = now - 120_000L // long past any grace window
+        val offSince = now - 320_000L // long past any grace window
         assertEquals(
             AutoRecordPolicy.Decision.NONE,
             AutoRecordPolicy.decide(

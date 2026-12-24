@@ -931,6 +931,12 @@ class ObdScheduler(
         }
     }
 
+    /** Live distance, fuel and mileage start again at zero for a new trip. */
+    fun resetTripTotals() {
+        economyEngine.resetTrip()
+        _tripEconomy.value = TripEconomyStats()
+    }
+
     fun resetCounters() {
         _transactionCount.value = 0L
         _canResponseCount.value = 0L
@@ -939,8 +945,7 @@ class ObdScheduler(
         _pidRawHistory.value = emptyMap()
         telemetryStore.clear()
         currentCanHeader = ""
-        economyEngine.resetTrip()
-        _tripEconomy.value = TripEconomyStats()
+        resetTripTotals()
         _realtimeEconomy.value = RealtimeEconomySnapshot(source = ValueSource.UNKNOWN)
         _drivingState.value = DrivingStateEngine.DrivingStateResult(
             state = DrivingState.UNKNOWN,

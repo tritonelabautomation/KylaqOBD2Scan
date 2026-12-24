@@ -48,6 +48,8 @@ fun ThreeWayFuelCard(
     fuelSummary: TripFuelSummary.Summary,
     modifier: Modifier = Modifier
 ) {
+    // Same clock as the car's display: without the stops inside the trip.
+    val tripSeconds = if (fuelSummary.drivingSeconds > 0) fuelSummary.drivingSeconds else fuelSummary.durationSeconds
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var midData by remember { mutableStateOf(MidClusterStore.get(context, tripId)) }
@@ -76,8 +78,8 @@ fun ThreeWayFuelCard(
                 // If OCR failed or was partial, attach the photo and open manual edit dialog
                 val partial = scanned ?: MidClusterData(
                     tripId = tripId,
-                    durationMinutes = (fuelSummary.durationSeconds / 60).toInt(),
-                    durationText = String.format(Locale.US, "%d:%02d h", fuelSummary.durationSeconds / 3600, (fuelSummary.durationSeconds % 3600) / 60),
+                    durationMinutes = (tripSeconds / 60).toInt(),
+                    durationText = String.format(Locale.US, "%d:%02d h", tripSeconds / 3600, (tripSeconds % 3600) / 60),
                     distanceKm = fuelSummary.distanceKm,
                     avgFuelEconomyKmL = 0.0, // force manual input, never fake
                     avgSpeedKmh = fuelSummary.averageSpeedKmh,
@@ -527,7 +529,7 @@ fun ThreeWayFuelCard(
         var durationInput by remember {
             mutableStateOf(
                 midData?.durationText?.takeIf { it.isNotBlank() && it != "0:00 h" }
-                    ?: String.format(Locale.US, "%d:%02d h", fuelSummary.durationSeconds / 3600, (fuelSummary.durationSeconds % 3600) / 60)
+                    ?: String.format(Locale.US, "%d:%02d h", tripSeconds / 3600, (tripSeconds % 3600) / 60)
             )
         }
         var distanceInput by remember {

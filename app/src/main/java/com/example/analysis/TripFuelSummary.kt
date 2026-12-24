@@ -95,7 +95,12 @@ object TripFuelSummary {
         /** Odometer reading at trip start (PID 01A6 km). */
         val startOdometerKm: Double? = null,
         /** Odometer reading at trip end (PID 01A6 km). */
-        val endOdometerKm: Double? = null
+        val endOdometerKm: Double? = null,
+        /**
+         * Driving time as the car's own "since start" display counts it: without the stops of more than
+         * five minutes that belong to the trip. 0 when the engine speed was not recorded.
+         */
+        val drivingSeconds: Long = 0L
     ) {
         val litersPer100Km: Double?
             get() = if (distanceKm > 0.05) fuelLiters / distanceKm * 100.0 else null
@@ -104,6 +109,8 @@ object TripFuelSummary {
     private const val FUEL_DENSITY_KG_L = 0.745
     private const val COAST_SPEED_KMH = 20.0
     private const val COAST_FUEL_LH = 0.15
+    /** A longer time without a running engine is a stop, not a traffic light or a short loss of the link. */
+    private const val MAX_STANDSTILL_MS = 300_000L
     private const val MAX_GAP_MS = 15000L // slow PIDs legitimately arrive ~10 s apart
 
     fun summarize(
@@ -265,7 +272,8 @@ object TripFuelSummary {
         val firstTs = activeSamples.minOf { it.timestampMs }
         val lastTs = activeSamples.maxOf { it.timestampMs }
         val duration = (lastTs - firstTs).coerceAtLeast(0L) / 1000L
-        val averageSpeed = if (duration > 0) distanceKm / duration * 3600.0 else 0.0
+        val driving = drivingSeconds(rpmSeries)
+        val averageSpeed = (if (driving > 0) driving else duration).let { if (it > 0) distanceKm / it * 3600.0 else 0.0 }
         val movingAverage = if (movingSeconds > 0) speedTimeIntegral / movingSeconds else 0.0
         // The odometer keeps counting while the adapter is disconnected, the fuel rate does not.
         // km/L therefore uses only the part of the drive that has both.
@@ -359,8 +367,15 @@ object TripFuelSummary {
             fuelDeltaLiters = fuelDeltaLiters,
             isRefuelBrimEvent = isRefuelBrimEvent,
             startOdometerKm = startOdo,
-            endOdometerKm = endOdo
+            endOdometerKm = endOdo,
+            drivingSeconds = driving
         )
+    }
+
+    /** Sum of the times between two moments with a running engine that are at most five minutes apart. */
+    fun drivingSeconds(rpm: List<Pair<Long, Double>>): Long {
+        val running = rpm.filter { it.second > StartStopAnalyzer.ENGINE_RUNNING_RPM }.map { it.first }
+        return running.zipWithNext { a, b -> b - a }.filter { it in 0..MAX_STANDSTILL_MS }.sum() / 1000L
     }
 
     /** Accepts "0D"/"010D"/"10D" and friends; canonicalises to the 4-hex service-01 form. */

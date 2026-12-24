@@ -174,14 +174,63 @@ object RefuelSessionScan {
         val firstOdo: Double?
     )
 
+    /** Engine off or no answer for longer than this may be a fuel stop: the level is compared across it. */
+    private const val PART_GAP_MS = 60_000L
+
+    /**
+     * One trip can hold several fuel stops with the engine off. The gauge shows the new level only after
+     * the restart, so the parts between the stops are compared like separate sessions.
+     */
     fun scan(rows: List<SinceRefuelStats.Row>): Result {
+        val sorted = rows.sortedBy { it.tsMs }
+        val parts = mutableListOf<List<SinceRefuelStats.Row>>()
+        var from = 0
+        var running: Long? = null
+        var answered: Long? = null
+        for ((i, r) in sorted.withIndex()) {
+            val v = r.value ?: continue
+            val engineOn = TripFuelSummary.normalizePidKey(r.pid) == RefuelEventDetector.PID_RPM && v >= RefuelEventDetector.STOP_RPM
+            val silent = answered?.let { r.tsMs - it > PART_GAP_MS } ?: false
+            val restarted = engineOn && (running?.let { r.tsMs - it > PART_GAP_MS } ?: false)
+            if (i > from && (silent || restarted)) { parts += sorted.subList(from, i); from = i }
+            if (engineOn) running = r.tsMs
+            answered = r.tsMs
+        }
+        parts += sorted.subList(from, sorted.size)
+
+        val events = mutableListOf<RefuelEventDetector.Detected>()
+        var firstLevel: Pair<Long, Double>? = null
+        var lastLevel: Triple<Long, Double, Double?>? = null
+        var firstOdo: Double? = null
+        var lastOdo: Double? = null
+        for (part in parts) {
+            val p = scanPart(part)
+            val before = lastLevel
+            val now = p.firstLevel
+            if (before != null && now != null) {
+                // A rise that was already seen while standing is not counted a second time.
+                val seen = events.lastOrNull()?.takeIf { it.windowEndMs >= before.first - PART_GAP_MS }?.levelAfterPct
+                RefuelEventDetector.crossSession(
+                    before.first, maxOf(before.second, seen ?: before.second), before.third ?: lastOdo, now.first, now.second, p.firstOdo
+                )?.let { events += it }
+            }
+            events += p.events
+            if (firstLevel == null) firstLevel = p.firstLevel
+            p.lastLevel?.let { lastLevel = it }
+            if (firstOdo == null) firstOdo = p.firstOdo
+            p.lastLevel?.third?.let { lastOdo = it }
+        }
+        return Result(events, firstLevel, lastLevel, firstOdo)
+    }
+
+    private fun scanPart(rows: List<SinceRefuelStats.Row>): Result {
         val detector = RefuelEventDetector()
         val events = mutableListOf<RefuelEventDetector.Detected>()
         val levelRows = mutableListOf<Triple<Long, Double, Double?>>()
         var lastOdo: Double? = null
         var firstOdo: Double? = null
         var lastTs: Long? = null
-        for (r in rows.sortedBy { it.tsMs }) {
+        for (r in rows) {
             lastTs = r.tsMs
             val v = r.value
             val normPid = TripFuelSummary.normalizePidKey(r.pid)

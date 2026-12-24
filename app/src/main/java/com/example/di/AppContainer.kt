@@ -113,6 +113,10 @@ object AppContainer {
                 settingsRepository,
                 com.example.discovery.PidCapabilityManager(capabilityStore)
             )
+            recordingManager.onTripStart = { continued ->
+                obdScheduler.rideRecorder.reset()
+                if (!continued) obdScheduler.resetTripTotals()
+            }
             pidDiscoveryService = com.example.discovery.PidDiscoveryService(obdScheduler.capabilityManager)
             cloudBackupManager = com.example.backup.CloudBackupManager(appContext, settingsRepository, recordingManager)
             tyreSensorScanner = com.example.tyre.TyreSensorScanner(appContext) { it in settingsRepository.tyrePositions.value }

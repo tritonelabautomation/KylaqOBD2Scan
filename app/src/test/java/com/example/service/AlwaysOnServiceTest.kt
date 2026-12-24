@@ -58,14 +58,14 @@ class AlwaysOnServiceTest {
 
     @Test
     fun autoRecordPolicyStopsRecordingWhenEngineTurnsOffAfterGrace() {
-        // Engine stopped (rpm == null) past 60s grace
+        // Engine stopped (rpm == null) past the 5 min grace
         val decision = AutoRecordPolicy.decide(
             rpm = null,
             isRecording = true,
             isPolling = false,
             autoRecordEnabled = true,
             engineOffSinceMs = 10_000L,
-            nowMs = 80_000L, // 70s later > 60s grace
+            nowMs = 320_000L, // 310 s later
             sessionAgeMs = 120_000L
         )
         assertEquals(AutoRecordPolicy.Decision.STOP_RECORDING, decision)

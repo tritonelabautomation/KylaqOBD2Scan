@@ -29,7 +29,9 @@ data class SavedRecording(
     val samplesCsvFile: File,
     val jsonFile: File,
     val rawLogFile: File?,
-    val zipFile: File? = null
+    val zipFile: File? = null,
+    /** Files that could not be written. The trip is only finished when this is empty. */
+    val notWritten: List<String> = emptyList()
 )
 
 /**
@@ -62,6 +64,20 @@ class RecordingManager(
     // so a dead link can never again eat a trip or burn an hour of nothing.
     @Volatile private var lastRxAtMs: Long = 0L
     private var watchdogJob: kotlinx.coroutines.Job? = null
+
+    /** Last moment the engine was running in this trip. The 120 minutes of [SessionRecoveryPolicy] count from here. */
+    @Volatile private var lastEngineOnMs: Long = 0L
+    /** This trip has parts from before a stop or a restart of the app. */
+    @Volatile private var continued = false
+    /** Trip the user stopped and that is still being saved: it must not be continued. */
+    @Volatile private var closedByUser: String? = null
+    private val sessionLock = Any()
+    private val finalizeMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var repairDone = false
+    private val failedNow = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Called when a trip starts; true when an earlier trip goes on. */
+    var onTripStart: ((continued: Boolean) -> Unit)? = null
     private val _autoStopNotice = MutableStateFlow<String?>(null)
     val autoStopNotice: StateFlow<String?> = _autoStopNotice.asStateFlow()
     val savedRecordings: StateFlow<List<SavedRecording>> = _savedRecordings.asStateFlow()
@@ -138,6 +154,12 @@ class RecordingManager(
 
     companion object {
         const val SILENT_LIMIT_MS: Long = 5 * 60_000L
+
+        /** A day of driving needs up to about 2 GB while it is saved. */
+        const val LOW_STORAGE_BYTES: Long = 3_000_000_000L
+
+        /** A saved trip that ends this much before its journal or raw log was cut off. */
+        const val CUT_MS: Long = 60_000L
 
         /** Pure so the watchdog rule is testable: silent only counts once a first RX existed. */
         fun shouldAutoStop(lastRxMs: Long, nowMs: Long, silentLimitMs: Long = SILENT_LIMIT_MS): Boolean =
@@ -269,20 +291,7 @@ class RecordingManager(
             startupLevelSamples.clear()
         }
         _autoStopNotice.value = null
-        lastRxAtMs = System.currentTimeMillis()
-        watchdogJob?.cancel()
-        watchdogJob = managerScope.launch {
-            while (isActive) {
-                kotlinx.coroutines.delay(20_000L)
-                if (_isRecording.value && shouldAutoStop(lastRxAtMs, System.currentTimeMillis())) {
-                    _autoStopNotice.value =
-                        "Link silent for 5 min (no ECU responses) - recording auto-stopped and " +
-                        "saved, so a dead link can never leave an unsaved corpse session."
-                    runCatching { stopRecording() }
-                    break
-                }
-            }
-        }
+        startWatchdog()
 
         rawLogManager.startFileLogging(sessionId)
 
@@ -295,6 +304,10 @@ class RecordingManager(
                 "WARNING: could not open the crash journal (${journal.lastFailureReason}). This " +
                 "recording is not kill-protected - check free storage."
         }
+
+        warnIfStorageLow()
+        continued = false
+        onTripStart?.invoke(false)
 
         // Asynchronously insert initial Trip record in Room
         managerScope.launch {
@@ -316,6 +329,36 @@ class RecordingManager(
         }
 
         return metadata
+    }
+
+    /**
+     * Stops and saves a trip after [SILENT_LIMIT_MS] without an answer from the car. The save runs in
+     * its own job: stopRecording cancels this one.
+     */
+    private fun startWatchdog() {
+        lastRxAtMs = System.currentTimeMillis()
+        lastEngineOnMs = lastRxAtMs
+        watchdogJob?.cancel()
+        watchdogJob = managerScope.launch {
+            while (isActive) {
+                kotlinx.coroutines.delay(20_000L)
+                if (_isRecording.value && shouldAutoStop(lastRxAtMs, System.currentTimeMillis())) {
+                    _autoStopNotice.value = "No answer from the car for 5 min. The trip is saved."
+                    managerScope.launch {
+                        runCatching { stopRecording(continuable = true) }
+                            .onFailure { android.util.Log.e("RecordingManager", "watchdog save failed", it) }
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    private fun warnIfStorageLow() {
+        val free = runCatching { recordingsDir.usableSpace }.getOrDefault(0L)
+        if (free in 1L until LOW_STORAGE_BYTES) {
+            _autoStopNotice.value = "Only ${free / 1_000_000} MB of storage is free. A long trip may not fit: please free some space."
+        }
     }
 
     /** Wall-clock age of the open session, for the auto-record young-session guard. */
@@ -343,9 +386,12 @@ class RecordingManager(
         val openedMs = meta["startEpochMillis"]?.toLongOrNull()
             ?: RecordTime.parseMillis(meta["startTime"])
             ?: System.currentTimeMillis()
+        // A trip that was saved already may have been renamed.
+        val savedName = File(recordingsDir, "session_$sessionId/$sessionId.json").takeIf { it.exists() }
+            ?.let { f -> runCatching { SessionJsonReader.readMetadata(f.reader())?.sessionName }.getOrNull() }
         val metadata = RecordingMetadata(
             sessionId = sessionId,
-            sessionName = meta["sessionName"]?.takeIf { it.isNotBlank() }
+            sessionName = (savedName ?: meta["sessionName"])?.takeIf { it.isNotBlank() }
                 ?: "Kylaq Run " + RecordTime.display(openedMs),
             vehicle = meta["vehicle"]?.ifBlank { null } ?: "Škoda Kylaq 1.0 TSI (EA211)",
             vehicleId = meta["vehicleId"]?.ifBlank { null },
@@ -355,30 +401,37 @@ class RecordingManager(
             canBitrate = meta["canBitrate"]?.ifBlank { null } ?: "500 kbps",
             startTimeUtc = RecordTime.stamp(openedMs)
         )
+        // Saved at the stop, so the last fuel level is from this trip: the tank may be fuller now.
+        val savedAtStop = journal.finishedFile(sessionId).exists()
         if (!journal.resume(metadata)) return null
-        val reloaded = CsvExporter.readTransactionsFromCsv(journal.txFile(sessionId)).map { tx ->
+        // Only the end is needed: STOP builds the trip from the whole journal.
+        val reloaded = CsvExporter.readLastTransactions(journal.txFile(sessionId), 200).map { tx ->
             val wall = SessionRecoveryPolicy.wallEpochMs(tx.timestampUtc, tx.timestampMonotonic)
             if (wall == tx.timestampMonotonic) tx else tx.copy(timestampMonotonic = wall)
         }
         synchronized(activeTransactionList) {
             activeTransactionList.clear()
             activeSampleList.clear()
-            val tailTransactions = if (reloaded.size > 200) reloaded.takeLast(200) else reloaded
-            activeTransactionList.addAll(tailTransactions)
+            activeTransactionList.addAll(reloaded)
             val replayed = SessionRecoveryPolicy.replaySamples(
                 transactions = reloaded,
                 seed = SynchronizedSample(timestampUtc = "", timestampMonotonic = 0L),
                 merge = { acc, tx -> mergeSample(acc, tx).copy(altitudeM = tx.altitudeM) }
             )
-            val tailSamples = if (replayed.size > 200) replayed.takeLast(200) else replayed
-            activeSampleList.addAll(tailSamples)
+            activeSampleList.addAll(replayed)
             currentSample = replayed.lastOrNull()
                 ?: SynchronizedSample(timestampUtc = "", timestampMonotonic = 0L)
         }
         _currentSessionMetadata.value = metadata
         _isRecording.value = true
-        restartLevelCheckArmed = false
+        synchronized(startupLevelSamples) { startupLevelSamples.clear() }
+        restartLevelCheckArmed = savedAtStop
+        continued = true
+        _autoStopNotice.value = null
+        warnIfStorageLow()
+        startWatchdog()
         runCatching { rawLogManager.startFileLogging(sessionId) }
+        onTripStart?.invoke(true)
         return metadata
     }
 
@@ -387,13 +440,17 @@ class RecordingManager(
      * window continues in its own session; anything older starts fresh. One drive, one
      * trip, across any number of process deaths.
      */
-    fun startOrResumeRecording(): RecordingMetadata? {
-        val resumable = journal.unfinishedSessions().firstOrNull { id ->
-            SessionRecoveryPolicy.isResumable(
-                System.currentTimeMillis() - journal.txFile(id).lastModified()
-            )
+    suspend fun startOrResumeRecording(): RecordingMetadata? = withContext(Dispatchers.IO) {
+        val last = journal.newestSession()?.takeIf { id ->
+            id != closedByUser && journal.canContinue(id, System.currentTimeMillis()) &&
+                // Deleted or merged in the meantime: a saved trip must still be there on its own.
+                (!journal.finishedFile(id).exists() || File(recordingsDir, "session_$id/$id.json").exists()) &&
+                runCatching { tripRepository.getTripById(id)?.mergedIntoId }.getOrNull() == null
         }
-        return if (resumable != null) resumeRecording(resumable) else startRecording()
+        synchronized(sessionLock) {
+            if (_isRecording.value) _currentSessionMetadata.value
+            else last?.let { resumeRecording(it) } ?: startRecording()
+        }
     }
 
     fun recordGpsPoint(pt: GpsRoutePoint) {
@@ -446,8 +503,14 @@ class RecordingManager(
             // carries the elevation of its own moment; null when no accuracy-gated
             // fix exists at that instant - gaps stay gaps.
             val stamped = tx.copy(altitudeM = com.example.di.AppContainer.currentAltitudeM())
-            lastRxAtMs = System.currentTimeMillis()
-            
+            // Requests and errors are rows too, but only an answer shows that the car is awake.
+            if (tx.direction == com.example.model.Direction.RX && tx.responseStatus == com.example.model.ResponseStatus.OK) {
+                lastRxAtMs = System.currentTimeMillis()
+                if (tx.pid == "0C" && (tx.decodedValue ?: 0.0) > com.example.service.AutoRecordPolicy.ENGINE_RUNNING_RPM) {
+                    lastEngineOnMs = lastRxAtMs
+                }
+            }
+
             // FIX OOM: Ring buffer of 200 items for UI live monitor instead of unbounded array
             if (activeTransactionList.size >= 200) {
                 activeTransactionList.removeAt(0)
@@ -483,49 +546,55 @@ class RecordingManager(
         }
     }
 
-    suspend fun stopRecording(): SavedRecording? = withContext(Dispatchers.IO) {
-        watchdogJob?.cancel()
-        val metadata = _currentSessionMetadata.value ?: return@withContext null
+    /**
+     * Ends and saves the trip.
+     *
+     * @param continuable the trip ended by itself (engine off, no data). It goes on in the same trip when
+     *                    the engine starts again within 120 minutes, like the car's own "since start" display.
+     */
+    suspend fun stopRecording(continuable: Boolean = false): SavedRecording? = withContext(Dispatchers.IO) {
         val endTimestamp = System.currentTimeMillis()
-        val endStamp = RecordTime.stamp(endTimestamp)
-        metadata.endTimeUtc = endStamp
-
         val txList: List<TransactionRecord>
         val sampleList: List<SynchronizedSample>
-        synchronized(activeTransactionList) {
-            txList = activeTransactionList.toList()
-            sampleList = activeSampleList.toList()
+        val metadata: RecordingMetadata
+        val rawLogFile: File?
+        val engineOnMs: Long
+        val hasEarlierPart: Boolean
+        // Taken in one step: two supervisors may stop the same trip, and the engine may start again
+        // while the trip is still being saved.
+        synchronized(sessionLock) {
+            metadata = _currentSessionMetadata.value ?: return@withContext null
+            watchdogJob?.cancel()
+            metadata.endTimeUtc = RecordTime.stamp(endTimestamp)
+            engineOnMs = lastEngineOnMs
+            hasEarlierPart = continued
+            if (!continuable) closedByUser = metadata.sessionId
+            _isRecording.value = false
+            _currentSessionMetadata.value = null
+            synchronized(activeTransactionList) {
+                txList = activeTransactionList.toList()
+                sampleList = activeSampleList.toList()
+            }
+            rawLogFile = rawLogManager.stopFileLogging()
+            // Every row was flushed when it was written.
+            journal.close()
         }
-
-        val rawLogFile = rawLogManager.stopFileLogging()
+        finalizeMutex.lock()
+        try {
 
         // DATA-LOSS FIX 4. A clean STOP closes the journal with its `.finished` marker, which is
         // what tells the next app start "this one is done, do not rebuild it".
         //
-        // A journal that is LARGER than RAM is used instead of RAM. That happens when the process
-        // was restarted mid-drive (auto-reconnect after a kill): the old rows are on disk, the new
-        // process only holds the rows it saw itself. Taking the longer source keeps the drive whole
-        // rather than silently truncating it to whatever survived in memory.
-        val journalTx = if (journal.txFile(metadata.sessionId).exists()) {
-            runCatching { CsvExporter.readTransactionsFromCsv(journal.txFile(metadata.sessionId)) }
-                .getOrDefault(emptyList())
-        } else emptyList()
-        val journalSamples = if (journal.sampleFile(metadata.sessionId).exists()) {
-            runCatching { CsvExporter.readSamplesFromCsv(journal.sampleFile(metadata.sessionId)) }
-                .getOrDefault(emptyList())
-        } else emptyList()
-        val effectiveTx = SessionRecoveryPolicy.preferLonger(txList, journalTx)
-        val effectiveSamples = SessionRecoveryPolicy.preferLonger(sampleList, journalSamples)
-        // KILL-AUDIT FIX A (owner 2026-09-19: "find hidden mechanism which could kill app during
-        // trip and lose a trip data"): the `.finished` marker used to be written HERE - before
-        // finalizeSession spends seconds writing the CSVs, the ZIP, the Room rows and the
-        // analyses. A kill inside that window left a journal that CLAIMED a clean stop while the
-        // trip did not exist, and recovery filters finished journals out: the drive was lost with
-        // a clean-stop alibi. The writer handles close now (every row was already flushed
-        // line-by-line), but the marker moves to AFTER the trip is really persisted - a kill
-        // anywhere before that leaves the journal unfinished and recovery rebuilds it.
-        journal.close()
-
+        // The journal holds the whole trip, RAM only the last 200 rows. It is read row by row: a day
+        // of driving does not fit in memory as a list.
+        val journalTx = TripRows.transactions(journal.txFile(metadata.sessionId))
+        val journalSamples = TripRows.samples(journal.sampleFile(metadata.sessionId))
+        val effectiveTx = if (journalTx.size >= txList.size) journalTx else TripRows.of(txList)
+        val effectiveSamples = when {
+            journalSamples.size >= effectiveTx.size -> journalSamples
+            effectiveTx === journalTx -> TripRows.replayed(journalTx)
+            else -> TripRows.of(sampleList)
+        }
         val journalFailures = journal.writeFailures
         if (journalFailures > 0) {
             _autoStopNotice.value =
@@ -533,24 +602,35 @@ class RecordingManager(
                 "The crash journal was incomplete for part of this drive - check free storage."
         }
 
-        _isRecording.value = false
-        _currentSessionMetadata.value = null
-
+        // The live altitude only knows the part since the last start.
         val saved = finalizeSession(
             metadata = metadata,
             txList = effectiveTx,
             sampleList = effectiveSamples,
             rawLogFile = rawLogFile,
-            recovered = false
+            recovered = false,
+            useLiveAltitude = !hasEarlierPart
         )
-        // KILL-AUDIT FIX A: the marker is earned by the persisted trip, never by the intention to
-        // persist one. finalizeSession throwing skips it too - the journal stays unfinished and
-        // the next recovery pass rebuilds the drive instead of trusting a lie.
-        if (SessionRecoveryPolicy.finishedMarkerAllowed(saved != null)) {
-            journal.markFinished(metadata.sessionId, endTimestamp)
+        val missing = saved?.let { it.notWritten + missingParts(metadata.sessionId, it.transactionCount) }.orEmpty()
+        if (missing.isNotEmpty()) {
+            _autoStopNotice.value = "The trip is not saved completely (${missing.distinct().joinToString()}). " +
+                "Its readings are kept and it is saved again at the next start of the app. Check the free storage."
+        }
+        // The marker comes after the trip is saved: a kill before this line leaves the journal
+        // unfinished and recovery rebuilds the trip. No marker either when the trip already goes on.
+        synchronized(sessionLock) {
+            if (SessionRecoveryPolicy.finishedMarkerAllowed(saved != null && missing.isEmpty()) &&
+                _currentSessionMetadata.value?.sessionId != metadata.sessionId
+            ) {
+                journal.markFinished(metadata.sessionId, endTimestamp, engineOnMs.takeIf { continuable })
+            }
+            if (closedByUser == metadata.sessionId && saved != null) closedByUser = null
         }
         loadSavedRecordings()
         saved
+        } finally {
+            finalizeMutex.unlock()
+        }
     }
 
     // ── Session finalization (shared by STOP, orphan save and crash recovery) ──────────
@@ -576,8 +656,24 @@ class RecordingManager(
         rawLogFile: File?,
         recovered: Boolean,
         useLiveAltitude: Boolean = true
+    ): SavedRecording? = finalizeSession(metadata, TripRows.of(txList), TripRows.of(sampleList), rawLogFile, recovered, useLiveAltitude)
+
+    internal suspend fun finalizeSession(
+        metadata: RecordingMetadata,
+        txList: TripRows<TransactionRecord>,
+        sampleList: TripRows<SynchronizedSample>,
+        rawLogFile: File?,
+        recovered: Boolean,
+        useLiveAltitude: Boolean = true
     ): SavedRecording? {
-        if (txList.isEmpty()) return null
+        val stats = TripStats().also { st -> txList.read { rows -> rows.forEach(st::add) } }
+        if (stats.rows == 0) return null
+        val sampleStats = SampleStats().also { st -> sampleList.read { rows -> rows.forEach(st::add) } }
+        val notWritten = mutableListOf<String>()
+        fun failed(what: String, e: Throwable) {
+            notWritten += what
+            android.util.Log.e("RecordingManager", "$what not saved for ${metadata.sessionId}", e)
+        }
         val sessionId = metadata.sessionId
 
         // The trip window is the DATA window: first row to last row. Deriving it here rather than
@@ -588,15 +684,10 @@ class RecordingManager(
         // and reading it as an epoch put every trip's Room window around 1970 - which is how a
         // same-day recovered drive earned the "recorded by an older build" altitude footnote
         // (owner 2026-09-20: "Altitude still not logging in").
-        val validTimestamps = txList.mapNotNull {
-            val ms = SessionRecoveryPolicy.wallEpochMs(it.timestampUtc, it.timestampMonotonic)
-            if (ms in RecordTime.MIN_PLAUSIBLE_EPOCH_MS..RecordTime.MAX_PLAUSIBLE_EPOCH_MS) ms else null
-        }
-        val startTimestamp = validTimestamps.minOrNull()
+        val startTimestamp = stats.startMs
             ?: RecordTime.parseMillis(metadata.startTimeUtc)?.takeIf { it in RecordTime.MIN_PLAUSIBLE_EPOCH_MS..RecordTime.MAX_PLAUSIBLE_EPOCH_MS }
             ?: System.currentTimeMillis()
-        val endTimestamp = validTimestamps.maxOrNull()
-            ?: (startTimestamp + 1000L)
+        val endTimestamp = stats.endMs ?: (startTimestamp + 1000L)
         val endStamp = RecordTime.stamp(endTimestamp)
 
         // GPS altitude window for this trip (owner 2026-09-15 fix: altitude was captured live but
@@ -614,8 +705,8 @@ class RecordingManager(
 
         val altStats = if (liveAlt != null && liveAlt.sampleCount > 0) {
             liveAlt
-        } else if (sampleList.any { it.altitudeM != null }) {
-            com.example.analysis.AltitudeStats.reduce(sampleList.mapNotNull { it.altitudeM })
+        } else if (sampleStats.altitude != null) {
+            sampleStats.altitude
         } else if (routePtsAlts.isNotEmpty()) {
             com.example.analysis.AltitudeStats.reduce(routePtsAlts)
         } else {
@@ -623,16 +714,11 @@ class RecordingManager(
         }
         // Battery voltage extremes (owner pipeline task 3, 2026-09-16), reduced from the real 0142
         // samples exactly like the altitude window.
-        val voltStats = com.example.analysis.VoltageStats.extremes(
-            sampleList.mapNotNull { smp -> smp.voltageV?.let { smp.timestampMonotonic to it } }
-        )
+        val voltStats = sampleStats.voltage
 
         // Fuel level start, end, and delta % (mandatory per-trip fuel change tracking)
-        val levelSamples = txList.filter {
-            it.pid.equals("2F", ignoreCase = true) || it.pid.equals("012F", ignoreCase = true)
-        }.mapNotNull { it.decodedValue }
-        val startFuelPercent = levelSamples.firstOrNull()
-        val endFuelPercent = levelSamples.lastOrNull()
+        val startFuelPercent = stats.firstLevel
+        val endFuelPercent = stats.lastLevel
         val fuelDeltaPercent = if (startFuelPercent != null && endFuelPercent != null) {
             endFuelPercent - startFuelPercent
         } else null
@@ -667,11 +753,11 @@ class RecordingManager(
         } else null
 
         runCatching { CsvExporter.exportTransactionsToCsv(txCsvFile, metadataForFiles, txList) }
-            .onFailure { android.util.Log.e("RecordingManager", "exportTransactionsToCsv failed for $sessionId", it) }
+            .onFailure { failed("readings file", it) }
         runCatching { CsvExporter.exportSynchronizedSamplesToCsv(sampleCsvFile, sampleList) }
-            .onFailure { android.util.Log.e("RecordingManager", "exportSynchronizedSamplesToCsv failed for $sessionId", it) }
+            .onFailure { failed("samples file", it) }
         runCatching { JsonExporter.exportToJson(jsonFile, metadataForFiles, txList) }
-            .onFailure { android.util.Log.e("RecordingManager", "exportToJson failed for $sessionId", it) }
+            .onFailure { failed("JSON file", it) }
 
         // Copy the raw log into the session folder so the bundle is self-contained. The original
         // stays in files/raw_logs: findUnsavedRawLogs() filters by saved session id, so it will no
@@ -697,7 +783,10 @@ class RecordingManager(
                     listOf(destRouteFile, gpxFile, kmlFile)
                 }.getOrDefault(emptyList())
             } else emptyList()
-        } else emptyList()
+        } else {
+            // A repaired trip: its route was saved the first time.
+            listOf(destRouteFile, gpxFile, kmlFile).filter { it.exists() }
+        }
 
         val zipFile = File(sessionDir, "${sessionId}_bundle.zip")
         runCatching {
@@ -709,6 +798,7 @@ class RecordingManager(
             sessionId = sessionId,
             metadata = metadataForFiles,
             txList = txList,
+            stats = stats,
             startTimestamp = startTimestamp,
             endTimestamp = endTimestamp,
             endStamp = endStamp,
@@ -718,12 +808,13 @@ class RecordingManager(
 
         return SavedRecording(
             metadata = metadataForFiles,
-            transactionCount = txList.size,
+            transactionCount = stats.rows,
             transactionCsvFile = txCsvFile,
             samplesCsvFile = sampleCsvFile,
             jsonFile = jsonFile,
             rawLogFile = destRawLog,
-            zipFile = if (zipFile.exists()) zipFile else null
+            zipFile = if (zipFile.exists()) zipFile else null,
+            notWritten = notWritten
         )
     }
 
@@ -733,27 +824,18 @@ class RecordingManager(
     private suspend fun persistTripToRoom(
         sessionId: String,
         metadata: RecordingMetadata,
-        txList: List<TransactionRecord>,
+        txList: TripRows<TransactionRecord>,
+        stats: TripStats,
         startTimestamp: Long,
         endTimestamp: Long,
         endStamp: String,
         altStats: com.example.analysis.AltitudeStats?,
         voltStats: com.example.analysis.VoltageExtremes?
     ) {
-        val maxRpm = txList.filter { it.pid.equals("0C", ignoreCase = true) }.mapNotNull { it.decodedValue }.maxOrNull() ?: 0.0
-        val maxSpeed = txList.filter { it.pid.equals("0D", ignoreCase = true) }.mapNotNull { it.decodedValue }.maxOrNull() ?: 0.0
-        val maxCoolant = txList.filter { it.pid.equals("05", ignoreCase = true) }.mapNotNull { it.decodedValue }.maxOrNull() ?: 0.0
-        val voltList = txList.filter { it.pid.equals("42", ignoreCase = true) }.mapNotNull { it.decodedValue }
-        val avgVolt = if (voltList.isNotEmpty()) voltList.average() else 0.0
-        val detectedEcus = txList.mapNotNull { it.canRxId.takeIf { id -> id.isNotBlank() } }.distinct()
-            .joinToString(", ").ifBlank { "7E8" }
         val durationSec = maxOf(1L, (endTimestamp - startTimestamp) / 1000)
 
-        val levelSamples = txList.filter {
-            it.pid.equals("2F", ignoreCase = true) || it.pid.equals("012F", ignoreCase = true)
-        }.mapNotNull { it.decodedValue }
-        val startFuelPercent = levelSamples.firstOrNull() ?: metadata.startFuelPercent
-        val endFuelPercent = levelSamples.lastOrNull() ?: metadata.endFuelPercent
+        val startFuelPercent = stats.firstLevel ?: metadata.startFuelPercent
+        val endFuelPercent = stats.lastLevel ?: metadata.endFuelPercent
         val fuelDeltaPercent = if (startFuelPercent != null && endFuelPercent != null) {
             endFuelPercent - startFuelPercent
         } else metadata.fuelDeltaPercent
@@ -772,13 +854,13 @@ class RecordingManager(
                     endTimestamp = endTimestamp,
                     durationSeconds = durationSec,
                     status = "COMPLETED",
-                    sampleCount = txList.size,
-                    rawLogCount = txList.size,
-                    maxRpm = maxRpm,
-                    maxSpeedKmh = maxSpeed,
-                    maxCoolantC = maxCoolant,
-                    avgVoltageV = avgVolt,
-                    detectedEcus = detectedEcus,
+                    sampleCount = stats.rows,
+                    rawLogCount = stats.rows,
+                    maxRpm = stats.maxRpm ?: 0.0,
+                    maxSpeedKmh = stats.maxSpeed ?: 0.0,
+                    maxCoolantC = stats.maxCoolant ?: 0.0,
+                    avgVoltageV = stats.avgVolt ?: 0.0,
+                    detectedEcus = stats.detectedEcus,
                     healthScore = 100,
                     maxAltitudeM = altStats?.maxAltitudeM,
                     minAltitudeM = altStats?.minAltitudeM,
@@ -791,43 +873,13 @@ class RecordingManager(
             )
         }.onFailure { android.util.Log.e("RecordingManager", "trip insert failed for $sessionId", it) }
 
-        tripRepository.deleteSamplesForTrip(sessionId)
-        runCatching {
-            tripRepository.insertSamples(
-                txList.mapIndexed { idx, tx ->
-                    TelemetrySampleEntity(
-                        tripId = sessionId,
-                        // Was `tx.timestampMonotonic`, which the live transport fills with
-                        // SystemClock.elapsedRealtime() - uptime, not an instant. This indexed
-                        // column is the trend chart's X axis and the fuel integrator's timeline, so
-                        // storing uptime made every axis label a 1970 clock time and made
-                        // cross-trip trends compare one phone's uptime against another's. The stamp
-                        // beside it states the real instant; store that. instantOf falls back to the
-                        // monotonic value only if the stamp cannot be read at all, which keeps the
-                        // column monotonic for ordering either way.
-                        timestamp = com.example.data.RecordTime.instantOf(
-                            tx.timestampMonotonic, tx.timestampUtc
-                        ) ?: tx.timestampMonotonic,
-                        timestampUtc = tx.timestampUtc,
-                        ecuCanId = tx.canRxId.ifBlank { "7E8" },
-                        pid = tx.pid,
-                        parameterName = tx.decodedParameter.ifBlank { "PID ${tx.pid}" },
-                        rawHex = tx.responseHex,
-                        numericValue = tx.decodedValue,
-                        displayValue = tx.decodedValueDisplay,
-                        unit = tx.unit,
-                        quality = "VALID",
-                        altitudeM = tx.altitudeM,
-                        sequence = idx.toLong()
-                    )
-                }
-            )
-        }.onFailure { android.util.Log.e("RecordingManager", "sample insert failed for $sessionId", it) }
+        runCatching { storeRows(sessionId, txList) }
+            .onFailure { android.util.Log.e("RecordingManager", "sample insert failed for $sessionId", it) }
 
         // Event-driven refuel detection (owner 2026-09-19): the tank level PID's rise across a
         // stationary window - or across the session gap, engine off at the pump - is the event.
         // Runs at finalize so recovered sessions detect their refuels through the same rows.
-        runCatching { detectRefuelEvents(txList) }
+        runCatching { detectRefuelEvents(stats) }
         // Car-pool orphan linking (owner 2026-09-19): rides logged by date and time while this
         // session was driving - including sessions that died abruptly and were recovered only
         // now - join the trip whose window covers them, the moment the trip exists.
@@ -838,6 +890,41 @@ class RecordingManager(
         runCatching { tripRepository.runAiCarDoctorAnalysis(sessionId) }
             .onFailure { android.util.Log.e("RecordingManager", "AI doctor failed for $sessionId", it) }
     }
+
+    /** Replaces the readings of a trip in the database, 500 at a time. */
+    private suspend fun storeRows(sessionId: String, rows: TripRows<TransactionRecord>) {
+        tripRepository.deleteSamplesForTrip(sessionId)
+        rows.read { all ->
+            all.mapIndexed { idx, tx -> sampleEntity(sessionId, idx, tx) }.chunked(500).forEach { tripRepository.insertSamples(it) }
+        }
+    }
+
+    private fun sampleEntity(sessionId: String, idx: Int, tx: TransactionRecord) =
+        TelemetrySampleEntity(
+            tripId = sessionId,
+            // Was `tx.timestampMonotonic`, which the live transport fills with
+            // SystemClock.elapsedRealtime() - uptime, not an instant. This indexed
+            // column is the trend chart's X axis and the fuel integrator's timeline, so
+            // storing uptime made every axis label a 1970 clock time and made
+            // cross-trip trends compare one phone's uptime against another's. The stamp
+            // beside it states the real instant; store that. instantOf falls back to the
+            // monotonic value only if the stamp cannot be read at all, which keeps the
+            // column monotonic for ordering either way.
+            timestamp = com.example.data.RecordTime.instantOf(
+                tx.timestampMonotonic, tx.timestampUtc
+            ) ?: tx.timestampMonotonic,
+            timestampUtc = tx.timestampUtc,
+            ecuCanId = tx.canRxId.ifBlank { "7E8" },
+            pid = tx.pid,
+            parameterName = tx.decodedParameter.ifBlank { "PID ${tx.pid}" },
+            rawHex = tx.responseHex,
+            numericValue = tx.decodedValue,
+            displayValue = tx.decodedValueDisplay,
+            unit = tx.unit,
+            quality = "VALID",
+            altitudeM = tx.altitudeM,
+            sequence = idx.toLong()
+        )
 
     /**
      * Reads a session's transactions/samples CSV from disk, recalculates all summary
@@ -853,31 +940,19 @@ class RecordingManager(
         val journalTx = journal.txFile(sessionId)
         val journalSample = journal.sampleFile(sessionId)
 
-        val txList: List<TransactionRecord> = when {
-            txCsv.exists() && txCsv.length() > 0 -> runCatching { CsvExporter.readTransactionsFromCsv(txCsv) }.getOrDefault(emptyList())
-            journalTx.exists() && journalTx.length() > 0 -> runCatching { CsvExporter.readTransactionsFromCsv(journalTx) }.getOrDefault(emptyList())
-            else -> emptyList()
-        }
-
-        val rawSampleList: List<SynchronizedSample> = when {
-            sampleCsv.exists() && sampleCsv.length() > 0 -> runCatching { CsvExporter.readSamplesFromCsv(sampleCsv) }.getOrDefault(emptyList())
-            journalSample.exists() && journalSample.length() > 0 -> runCatching { CsvExporter.readSamplesFromCsv(journalSample) }.getOrDefault(emptyList())
-            else -> emptyList()
-        }
-
-        val sampleList: List<SynchronizedSample> = if (txList.isNotEmpty() && (rawSampleList.isEmpty() || txList.size > rawSampleList.size * 2)) {
-            val replayed = SessionRecoveryPolicy.replaySamples(
-                transactions = txList,
-                seed = SynchronizedSample(timestampUtc = "", timestampMonotonic = 0L),
-                merge = { acc, tx -> mergeSample(acc, tx).copy(altitudeM = tx.altitudeM) }
-            )
-            runCatching { CsvExporter.exportSynchronizedSamplesToCsv(sampleCsv, replayed) }
-            replayed
+        val txList = TripRows.transactions(txCsv).takeIf { it.size > 0 } ?: TripRows.transactions(journalTx)
+        val rawSampleList = TripRows.samples(sampleCsv).takeIf { it.size > 0 } ?: TripRows.samples(journalSample)
+        val sampleList = if (txList.size > 0 && (rawSampleList.size == 0 || txList.size > rawSampleList.size * 2L)) {
+            TripRows.replayed(txList).also { replayed ->
+                runCatching { CsvExporter.exportSynchronizedSamplesToCsv(sampleCsv, replayed) }
+            }
         } else {
             rawSampleList
         }
+        val stats = TripStats().also { st -> txList.read { rows -> rows.forEach(st::add) } }
+        val sampleStats = SampleStats().also { st -> sampleList.read { rows -> rows.forEach(st::add) } }
 
-        if (txList.isEmpty() && sampleList.isEmpty()) {
+        if (stats.rows == 0 && sampleStats.rows == 0) {
             val rawFile = File(rawLogsDir, "raw_log_$sessionId.txt").takeIf { it.exists() }
                 ?: File(sessionDir, "${sessionId}_raw.txt").takeIf { it.exists() }
             if (rawFile != null) {
@@ -913,71 +988,34 @@ class RecordingManager(
             ?: "ISO 15765-4 (CAN 11/500K)"
         val startStamp = metaFromJson?.startTimeUtc
             ?: existingTrip?.startTimeUtc
-            ?: txList.firstOrNull()?.timestampUtc
-            ?: sampleList.firstOrNull()?.timestampUtc
+            ?: stats.firstStamp
+            ?: sampleStats.firstStamp
             ?: RecordTime.stamp(System.currentTimeMillis())
 
-        val validTimestamps = txList.mapNotNull {
-            val ms = SessionRecoveryPolicy.wallEpochMs(it.timestampUtc, it.timestampMonotonic)
-            if (ms in RecordTime.MIN_PLAUSIBLE_EPOCH_MS..RecordTime.MAX_PLAUSIBLE_EPOCH_MS) ms else null
-        }.ifEmpty {
-            sampleList.mapNotNull {
-                val ms = RecordTime.parseMillis(it.timestampUtc) ?: it.timestampMonotonic
-                if (ms in RecordTime.MIN_PLAUSIBLE_EPOCH_MS..RecordTime.MAX_PLAUSIBLE_EPOCH_MS) ms else null
-            }
-        }
-
-        val startTimestamp = validTimestamps.minOrNull()
+        val startTimestamp = stats.startMs ?: sampleStats.startMs
             ?: existingTrip?.startTimestamp
             ?: RecordTime.parseMillis(startStamp)
             ?: System.currentTimeMillis()
-        val endTimestamp = validTimestamps.maxOrNull()
+        val endTimestamp = (if (stats.startMs != null) stats.endMs else sampleStats.endMs)
             ?: (startTimestamp + 1000L)
         val endStamp = RecordTime.stamp(endTimestamp)
         val durationSec = maxOf(1L, (endTimestamp - startTimestamp) / 1000)
 
         // Altitudes & Voltages
-        val altList = if (sampleList.any { it.altitudeM != null }) {
-            sampleList.mapNotNull { it.altitudeM }
-        } else {
-            txList.mapNotNull { it.altitudeM }
-        }
-        val altStats = if (altList.isNotEmpty()) com.example.analysis.AltitudeStats.reduce(altList) else null
-
-        val voltList = if (sampleList.any { it.voltageV != null }) {
-            sampleList.mapNotNull { smp -> smp.voltageV?.let { smp.timestampMonotonic to it } }
-        } else {
-            txList.filter { it.pid.equals("42", ignoreCase = true) || it.pid.equals("0142", ignoreCase = true) }
-                .mapNotNull { tx -> tx.decodedValue?.let { tx.timestampMonotonic to it } }
-        }
-        val voltStats = if (voltList.isNotEmpty()) com.example.analysis.VoltageStats.extremes(voltList) else null
-
-        val maxRpm = txList.filter { it.pid.equals("0C", ignoreCase = true) || it.pid.equals("010C", ignoreCase = true) }
-            .mapNotNull { it.decodedValue }.maxOrNull()
-            ?: sampleList.mapNotNull { it.rpm }.maxOrNull()
-            ?: 0.0
-        val maxSpeed = txList.filter { it.pid.equals("0D", ignoreCase = true) || it.pid.equals("010D", ignoreCase = true) }
-            .mapNotNull { it.decodedValue }.maxOrNull()
-            ?: sampleList.mapNotNull { it.speedKmh }.maxOrNull()
-            ?: 0.0
-        val maxCoolant = txList.filter { it.pid.equals("05", ignoreCase = true) || it.pid.equals("0105", ignoreCase = true) }
-            .mapNotNull { it.decodedValue }.maxOrNull()
-            ?: sampleList.mapNotNull { it.coolantC }.maxOrNull()
-            ?: 0.0
-        val avgVolt = if (voltList.isNotEmpty()) voltList.map { it.second }.average() else 0.0
-        val detectedEcus = txList.mapNotNull { it.canRxId.takeIf { id -> id.isNotBlank() } }.distinct()
-            .joinToString(", ").ifBlank { "7E8" }
-
-        val levelSamples = txList.filter {
-            it.pid.equals("2F", ignoreCase = true) || it.pid.equals("012F", ignoreCase = true)
-        }.mapNotNull { it.decodedValue }
-        val startFuelPercent = levelSamples.firstOrNull() ?: existingTrip?.startFuelPercent
-        val endFuelPercent = levelSamples.lastOrNull() ?: existingTrip?.endFuelPercent
+        val altStats = sampleStats.altitude
+        val voltStats = sampleStats.voltage
+        val maxRpm = stats.maxRpm ?: sampleStats.maxRpm ?: 0.0
+        val maxSpeed = stats.maxSpeed ?: sampleStats.maxSpeed ?: 0.0
+        val maxCoolant = stats.maxCoolant ?: sampleStats.maxCoolant ?: 0.0
+        val avgVolt = sampleStats.avgVolt ?: stats.avgVolt ?: 0.0
+        val detectedEcus = stats.detectedEcus
+        val startFuelPercent = stats.firstLevel ?: existingTrip?.startFuelPercent
+        val endFuelPercent = stats.lastLevel ?: existingTrip?.endFuelPercent
         val fuelDeltaPercent = if (startFuelPercent != null && endFuelPercent != null) {
             endFuelPercent - startFuelPercent
         } else existingTrip?.fuelDeltaPercent
 
-        val totalCount = maxOf(txList.size, sampleList.size)
+        val totalCount = maxOf(stats.rows, sampleStats.rows)
 
         // Update Trip Entity
         tripRepository.insertTrip(
@@ -1012,30 +1050,13 @@ class RecordingManager(
         )
 
         // Insert Room samples
-        tripRepository.deleteSamplesForTrip(sessionId)
-        if (txList.isNotEmpty()) {
-            val entities = txList.mapIndexed { idx, tx ->
-                TelemetrySampleEntity(
-                    tripId = sessionId,
-                    timestamp = com.example.data.RecordTime.instantOf(tx.timestampMonotonic, tx.timestampUtc) ?: tx.timestampMonotonic,
-                    timestampUtc = tx.timestampUtc,
-                    ecuCanId = tx.canRxId.ifBlank { "7E8" },
-                    pid = tx.pid,
-                    parameterName = tx.decodedParameter.ifBlank { "PID ${tx.pid}" },
-                    rawHex = tx.responseHex,
-                    numericValue = tx.decodedValue,
-                    displayValue = tx.decodedValueDisplay,
-                    unit = tx.unit,
-                    quality = "VALID",
-                    altitudeM = tx.altitudeM,
-                    sequence = idx.toLong()
-                )
-            }
-            tripRepository.insertSamples(entities)
-        } else if (sampleList.isNotEmpty()) {
+        if (stats.rows > 0) {
+            storeRows(sessionId, txList)
+        } else {
+            tripRepository.deleteSamplesForTrip(sessionId)
             val entities = mutableListOf<TelemetrySampleEntity>()
             var seq = 0L
-            sampleList.forEach { smp ->
+            sampleList.read { rows -> rows.forEach { smp ->
                 val instant = com.example.data.RecordTime.parseMillis(smp.timestampUtc) ?: smp.timestampMonotonic
                 fun addEntity(pid: String, param: String, value: Double?, unit: String) {
                     if (value != null) {
@@ -1065,14 +1086,15 @@ class RecordingManager(
                 addEntity("0142", "Control Module Voltage", smp.voltageV, "V")
                 addEntity("019D", "Engine Fuel Rate (Mass)", smp.fuelRateGs, "g/s")
                 addEntity("0162", "Actual Engine - Percent Torque", smp.engineTorquePct, "%")
-            }
+                if (entities.size >= 500) { tripRepository.insertSamples(entities.toList()); entities.clear() }
+            } }
             if (entities.isNotEmpty()) {
                 tripRepository.insertSamples(entities)
             }
         }
 
-        if (txList.isNotEmpty()) {
-            runCatching { detectRefuelEvents(txList) }
+        if (stats.rows > 0) {
+            runCatching { detectRefuelEvents(stats) }
         }
         runCatching { relinkCarpoolEntries() }
         runCatching { tripRepository.runAiCarDoctorAnalysis(sessionId) }
@@ -1085,18 +1107,9 @@ class RecordingManager(
      * the owner's 09-17 fill rose 37.6 -> 93.7 % entirely between sessions, because auto-record
      * stops with the engine and the pump cut off at 12:05:06 with the key off.
      */
-    private suspend fun detectRefuelEvents(txList: List<TransactionRecord>) {
-        val settings = com.example.di.AppContainer.settingsRepository
-        val rows = txList.map { tx ->
-            com.example.analysis.SinceRefuelStats.Row(
-                com.example.data.RecordTime.instantOf(tx.timestampMonotonic, tx.timestampUtc)
-                    ?: tx.timestampMonotonic,
-                com.example.analysis.TripFuelSummary.normalizePidKey(tx.pid),
-                tx.decodedValue
-            )
-        }
-        persistRefuelEvents(com.example.analysis.RefuelSessionScan.scan(rows), settings)
-    }
+    private suspend fun detectRefuelEvents(stats: TripStats) = persistRefuelEvents(
+        com.example.analysis.RefuelSessionScan.scan(stats.refuelRows), com.example.di.AppContainer.settingsRepository
+    )
 
     /**
      * One-time backfill (owner 2026-09-19: "does the current logic detect the fuel refill
@@ -1145,14 +1158,17 @@ class RecordingManager(
     ) {
         val capacity = settings.tankCapacityL()
         val events = scan.events.toMutableList()
-        settings.lastLevelStamp()?.let { stamp ->
+        // Only a level from before this trip. A trip that goes on after a stop is scanned again as a whole.
+        val before = settings.lastLevelStamp()
+        before?.takeIf { it.first < (scan.firstLevel?.first ?: 0L) }?.let { stamp ->
             scan.firstLevel?.let { fl ->
                 com.example.analysis.RefuelEventDetector.crossSession(
                     stamp.first, stamp.second, stamp.third, fl.first, fl.second, scan.firstOdo
                 )?.let { events += it }
             }
         }
-        scan.lastLevel?.let { settings.setLastLevelStamp(it.first, it.second, it.third) }
+        scan.lastLevel?.takeIf { it.first >= (before?.first ?: 0L) }
+            ?.let { settings.setLastLevelStamp(it.first, it.second, it.third) }
         for (ev in events) insertEventCarryCalibration(ev, capacity)
         // Owner 2026-09-23 full-up 38.54L: within-session rise (not between-sessions) must also
         // raise the receipt prompt on finalize. Previously only cross-session via maybeFlagRestartRefuel.
@@ -1314,6 +1330,8 @@ class RecordingManager(
 
             for (id in journal.unfinishedSessions()) {
                 if (id == liveId) continue
+                // This pass runs every minute: what failed is tried again at the next start or by hand.
+                if (skipFreshMs > 0L && id in failedNow) continue
                 // Resume window (owner 2026-09-21: the 31 km drive that came back as three
                 // fragments): a journal cut off moments ago may belong to a drive that is
                 // STILL running - the supervisors resume it into the same session instead
@@ -1325,13 +1343,16 @@ class RecordingManager(
                         skipFreshMs
                     )
                 ) continue
-                if (id in savedIds) {
+                // A saved trip that went on afterwards has more rows in the journal than in its file.
+                if (id in savedIds && SessionJsonReader.countTransactionRows(journal.txFile(id)) <=
+                    SessionJsonReader.countTransactionRows(File(recordingsDir, "session_$id/${id}_transactions.csv"))
+                ) {
+                    val rows = SessionJsonReader.countTransactionRows(File(recordingsDir, "session_$id/${id}_transactions.csv"))
                     val existingTrip = runCatching { tripRepository.getTripById(id) }.getOrNull()
-                    val existingSamples = runCatching { tripRepository.getSamplesForTrip(id) }.getOrDefault(emptyList())
-                    if (existingTrip == null || existingTrip.status == "RECORDING" || existingSamples.isEmpty()) {
+                    if (existingTrip == null || existingTrip.status == "RECORDING" || tripRepository.sampleCountForTrip(id) < rows) {
                         rebuildRoomTripFromDisk(id)
                     }
-                    journal.discard(id)
+                    if (missingParts(id, rows).isEmpty()) journal.discard(id)
                     continue
                 }
                 val rawLog = File(rawLogsDir, "raw_log_$id.txt").takeIf { it.exists() }
@@ -1340,7 +1361,8 @@ class RecordingManager(
                     rawLogBytes = rawLog?.length() ?: 0L
                 )
                 when (val r = if (source == SessionRecoveryPolicy.RecoverySource.JOURNAL) {
-                    recoverJournalSession(id, rawLog)
+                    finalizeMutex.lock()
+                    try { recoverJournalSession(id, rawLog) } finally { finalizeMutex.unlock() }
                 } else {
                     RecoveryOutcome.NothingToRecover
                 }) {
@@ -1348,6 +1370,8 @@ class RecordingManager(
                         recovered++; transactions += r.samples; ids += id
                         journal.discard(id)
                     }
+                    // Its readings are still in the journal: try again at the next start.
+                    is RecoveryOutcome.Failed -> { failures += "$id: ${r.reason}"; failedNow += id }
                     else -> {
                         // The journal is empty or unreadable. Fall back to the raw log, which is
                         // the older recovery path and still holds every frame that reached the phone.
@@ -1357,9 +1381,10 @@ class RecordingManager(
                         if (fromRaw is RecoveryOutcome.Recovered) {
                             recovered++; transactions += fromRaw.samples; ids += id
                             journal.discard(id)
+                        } else if (fromRaw is RecoveryOutcome.Failed) {
+                            failures += "$id: ${fromRaw.reason}"; failedNow += id
                         } else {
                             lost += id
-                            (fromRaw as? RecoveryOutcome.Failed)?.reason?.let { failures += "$id: $it" }
                             // Archive it so the next launch does not offer the same corpse again.
                             if (rawLog != null) runCatching { archiveUnrecoverableRawLog(rawLog) }
                             journal.discard(id)
@@ -1373,6 +1398,7 @@ class RecordingManager(
             for (file in findUnsavedRawLogs()) {
                 val id = com.example.analysis.RawLogRecovery.sessionIdOf(file.name) ?: continue
                 if (id in savedIds || id in ids || id in lost || id == liveId) continue
+                if (skipFreshMs > 0L && id in failedNow) continue
                 // Same resume window as the journal loop: a raw log still being written (or
                 // whose journal was cut off moments ago) belongs to a drive that may still
                 // be running - recovering it now would finalize half a trip under the live
@@ -1388,8 +1414,7 @@ class RecordingManager(
                         recovered++; transactions += r.samples; ids += id
                     }
                     is RecoveryOutcome.Failed -> {
-                        lost += id; failures += "$id: ${r.reason}"
-                        runCatching { archiveUnrecoverableRawLog(file) }
+                        failures += "$id: ${r.reason}"; failedNow += id
                     }
                     else -> Unit // NothingToRecover: leave it, it may still be mid-drive.
                 }
@@ -1429,6 +1454,31 @@ class RecordingManager(
                 }
             }
 
+            // Once per start of the app, and not while driving: a drive must not wait for old trips.
+            if (!repairDone || skipFreshMs == 0L) {
+                for (rec in _savedRecordings.value) {
+                    if (_isRecording.value) break
+                    val id = rec.metadata.sessionId
+                    if (id in ids) continue
+                    when (val r = repairCutTrip(rec)) {
+                        is RecoveryOutcome.Recovered -> { recovered++; transactions += r.samples; ids += id }
+                        is RecoveryOutcome.Failed -> failures += "$id: ${r.reason}"
+                        else -> Unit
+                    }
+                }
+                // Older versions put a raw log aside when its recovery failed, also for lack of memory.
+                val checked = context.getSharedPreferences("trip_repair", Context.MODE_PRIVATE)
+                for (file in File(rawLogsDir, "archived").listFiles().orEmpty()) {
+                    if (_isRecording.value) break
+                    val id = com.example.analysis.RawLogRecovery.sessionIdOf(file.name) ?: continue
+                    if (id in savedIds || id in ids || checked.getLong("archived_$id", -1L) == file.length()) continue
+                    val r = recoverFromRawLog(file)
+                    if (r is RecoveryOutcome.Recovered) { recovered++; transactions += r.samples; ids += id }
+                    else checked.edit().putLong("archived_$id", file.length()).apply()
+                }
+                repairDone = !_isRecording.value
+            }
+
             if (recovered > 0) loadSavedRecordings()
             if (SessionRecoveryPolicy.shouldAnnounce(recovered, lost.size, failures.size)) {
                 RecoverySummary(recovered, transactions, ids, lost, failures)
@@ -1453,41 +1503,38 @@ class RecordingManager(
      * pure [mergeSample] the live recorder used, so the wide sample rows are identical to the ones
      * STOP would have written.
      */
-    internal suspend fun recoverJournalSession(sessionId: String, rawLogFile: File?): RecoveryOutcome {
+    internal suspend fun recoverJournalSession(
+        sessionId: String,
+        rawLogFile: File?,
+        txFile: File = journal.txFile(sessionId),
+        sampleFile: File = journal.sampleFile(sessionId),
+        savedAs: RecordingMetadata? = null
+    ): RecoveryOutcome {
         return try {
-            val txList = CsvExporter.readTransactionsFromCsv(journal.txFile(sessionId))
-            if (txList.isEmpty()) return RecoveryOutcome.NothingToRecover
-
             // The journal's monotonic column is UPTIME (SystemClock.elapsedRealtime), not an
             // instant: re-anchor every row to its own IST stamp before anything downstream -
             // window, replayed wide rows, Room rows - reads a clock that says 1970.
-            val wallTx = txList.map { tx ->
+            val wallTx = TripRows.transactions(txFile).map { tx ->
                 val wall = SessionRecoveryPolicy.wallEpochMs(tx.timestampUtc, tx.timestampMonotonic)
                 if (wall == tx.timestampMonotonic) tx else tx.copy(timestampMonotonic = wall)
             }
+            if (wallTx.size == 0) return RecoveryOutcome.NothingToRecover
 
             val meta = journal.readMeta(sessionId)
             // The trip window is the DATA window: first frame to last frame. The journal also
             // records when the session was opened, but using that as the start would add the
             // connect-to-first-response gap to every recovered duration - and the raw-log recovery
             // path has always used the first telemetry line, so the two now agree.
-            val startMs = wallTx.minOf { it.timestampMonotonic }
+            val startMs = wallTx.read { rows -> rows.minOf { it.timestampMonotonic } }
             val openedMs = meta["startEpochMillis"]?.toLongOrNull()
                 ?: RecordTime.parseMillis(meta["startTime"])
                 ?: startMs
 
-            val sampleRows = CsvExporter.readSamplesFromCsv(journal.sampleFile(sessionId))
             // Samples journal missing or short (an older build, a write failure): replay the wide
             // rows from the transactions so the trip still gets them. Same pure fold as live.
-            val samples = if (SessionRecoveryPolicy.samplesUsable(sampleRows.size, wallTx.size)) {
-                sampleRows
-            } else {
-                SessionRecoveryPolicy.replaySamples(
-                    transactions = wallTx,
-                    seed = SynchronizedSample(timestampUtc = "", timestampMonotonic = 0L),
-                    merge = { acc, tx -> mergeSample(acc, tx).copy(altitudeM = tx.altitudeM) }
-                )
-            }
+            val sampleRows = TripRows.samples(sampleFile)
+            val samples = if (SessionRecoveryPolicy.samplesUsable(sampleRows.size, wallTx.size)) sampleRows
+            else TripRows.replayed(wallTx)
 
             // Keep the name the drive was given when it started, but say it was recovered: the
             // owner looks for "Recovered Run" in the trip list to know a drive was rescued rather
@@ -1499,7 +1546,7 @@ class RecordingManager(
                 recordedName.startsWith("Recovered") -> recordedName
                 else -> "$recordedName (recovered)"
             }
-            val metadata = RecordingMetadata(
+            val metadata = savedAs?.copy(startTimeUtc = RecordTime.stamp(startMs)) ?: RecordingMetadata(
                 sessionId = sessionId,
                 sessionName = name,
                 vehicle = meta["vehicle"]?.ifBlank { null } ?: "Škoda Kylaq 1.0 TSI (EA211)",
@@ -1516,16 +1563,95 @@ class RecordingManager(
                 txList = wallTx,
                 sampleList = samples,
                 rawLogFile = rawLogFile,
-                recovered = true
+                recovered = savedAs == null,
+                // The live altitude belongs to the drive that is running now.
+                useLiveAltitude = false
             ) ?: return RecoveryOutcome.NothingToRecover
 
-            RecoveryOutcome.Recovered(sessionId, saved.transactionCount)
+            val missing = saved.notWritten + missingParts(sessionId, saved.transactionCount)
+            if (missing.isNotEmpty()) RecoveryOutcome.Failed("not saved completely (${missing.distinct().joinToString()})")
+            else RecoveryOutcome.Recovered(sessionId, saved.transactionCount)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("RecordingManager", "journal recovery failed for $sessionId", e)
             RecoveryOutcome.Failed(e.message ?: e.javaClass.simpleName)
         }
     }
 
+
+    /**
+     * Brings back the end of a saved trip. Until 1.0.977 a long trip could be saved only in part (it did
+     * not fit in memory), and the journal with the rest could be deleted. The rest is taken from the
+     * journal, or from the raw log, which is never deleted. Without the rest it changes nothing.
+     */
+    internal suspend fun repairCutTrip(rec: SavedRecording): RecoveryOutcome {
+        // The trip may be about to be saved, or it goes on right now.
+        finalizeMutex.lock()
+        return try {
+            val id = rec.metadata.sessionId
+            val savedEnd = CsvExporter.lastRowMillis(rec.transactionCsvFile)
+            val journalTx = journal.txFile(id)
+            val raw = File(rawLogsDir, "raw_log_$id.txt")
+            when {
+                savedEnd == null || _currentSessionMetadata.value?.sessionId == id -> RecoveryOutcome.NothingToRecover
+                (CsvExporter.lastRowMillis(journalTx) ?: 0L) > savedEnd + CUT_MS ->
+                    recoverJournalSession(id, raw.takeIf { it.exists() }, savedAs = rec.metadata)
+                (com.example.analysis.RawLogRecovery.lastLineMillis(raw) ?: 0L) > savedEnd + CUT_MS ->
+                    appendFromRawLog(rec, raw)
+                else -> RecoveryOutcome.NothingToRecover
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e("RecordingManager", "trip repair failed for ${rec.metadata.sessionId}", e)
+            RecoveryOutcome.Failed(e.message ?: e.javaClass.simpleName)
+        } finally {
+            finalizeMutex.unlock()
+        }
+    }
+
+    private suspend fun appendFromRawLog(rec: SavedRecording, raw: File): RecoveryOutcome {
+        val id = rec.metadata.sessionId
+        val checked = context.getSharedPreferences("trip_repair", Context.MODE_PRIVATE)
+        if (checked.getLong(id, -1L) == raw.length()) return RecoveryOutcome.NothingToRecover
+        val saved = TripRows.transactions(rec.transactionCsvFile)
+        val savedSamples = TripRows.samples(rec.samplesCsvFile)
+        // The latest time in the file: in some old trips the last rows are not the newest.
+        val savedEnd = TripStats().also { st -> saved.read { rows -> rows.forEach(st::add) } }.endMs
+            ?: return RecoveryOutcome.NothingToRecover
+        val rest = TripRows.rawLog(raw, ::rowFromRawLog)
+        val txFile = File(context.cacheDir, "repair_${id}_transactions.csv")
+        val sampleFile = File(context.cacheDir, "repair_${id}_samples.csv")
+        try {
+            var added = 0
+            txFile.bufferedWriter().use { out ->
+                out.append(CsvExporter.TRANSACTIONS_HEADER).append("\n")
+                saved.read { rows -> rows.forEach { out.append(CsvExporter.transactionRow(id, it)).append("\n") } }
+                rest.read { rows ->
+                    rows.filter { it.timestampMonotonic > savedEnd }
+                        .forEach { out.append(CsvExporter.transactionRow(id, it)).append("\n"); added++ }
+                }
+            }
+            if (added < 10) {
+                checked.edit().putLong(id, raw.length()).apply()
+                return RecoveryOutcome.NothingToRecover
+            }
+            // The saved samples carry the altitude, so they are kept and only the rest is replayed.
+            if (savedSamples.size == saved.size) {
+                sampleFile.bufferedWriter().use { out ->
+                    out.append(CsvExporter.SAMPLES_HEADER).append("\n")
+                    savedSamples.read { rows -> rows.forEach { out.append(CsvExporter.sampleRow(it)).append("\n") } }
+                    TripRows.replayed(TripRows.transactions(txFile)).read { rows ->
+                        rows.drop(saved.size).forEach { out.append(CsvExporter.sampleRow(it)).append("\n") }
+                    }
+                }
+            }
+            return recoverJournalSession(id, raw, txFile, sampleFile, rec.metadata)
+        } finally {
+            txFile.delete(); sampleFile.delete()
+        }
+    }
 
     fun loadSavedRecordings() {
         val result = mutableListOf<SavedRecording>()
@@ -1655,33 +1781,10 @@ class RecordingManager(
                 sessionDirCheck.deleteRecursively()
             }
 
-            val telemetry = com.example.analysis.RawLogRecovery.extractTelemetry(file)
-            if (telemetry.size < 10) return@withContext RecoveryOutcome.NothingToRecover
-
-            val txList = telemetry.map { t ->
-                val pidDef = com.example.model.StandardPidCatalog.lookup(t.pidHex2)
-                // decode() needs the payload WITH its "41 <pid>" header - handing it the
-                // bare data bytes returns INVALID_RESPONSE (strict malformed-frame rule).
-                val decoded = com.example.protocol.PidDecoder.decode(pidDef, t.decodeBytes)
-                TransactionRecord(
-                    timestampUtc = iso(t.epochMillis),
-                    timestampMonotonic = t.epochMillis,
-                    direction = Direction.RX,
-                    canRxId = t.canId,
-                    requestHex = "01${t.pidHex2}",
-                    responseHex = t.responseHex,
-                    service = "01",
-                    pid = pidDef.pid,
-                    rawPayload = t.payloadBytes.joinToString("") { "%02X".format(it) },
-                    decodedParameter = decoded.parameterName,
-                    decodedValue = decoded.numericValue,
-                    decodedValueDisplay = decoded.displayValue,
-                    unit = decoded.unit,
-                    responseStatus = ResponseStatus.OK
-                )
-            }
-            val startMs = telemetry.first().epochMillis
-            val endMs = telemetry.last().epochMillis
+            val txList = TripRows.rawLog(file, ::rowFromRawLog)
+            if (txList.size < 10) return@withContext RecoveryOutcome.NothingToRecover
+            val startMs = txList.read { rows -> rows.first().timestampMonotonic }
+            val endMs = txList.read { rows -> rows.last().timestampMonotonic }
             val metadata = RecordingMetadata(
                 sessionId = sessionId,
                 sessionName = "Recovered Run " + RecordTime.display(startMs),
@@ -1694,30 +1797,52 @@ class RecordingManager(
             // came back with a transactions file and no curves, no fuel trend and no X-ray wide
             // rows. Replay the same pure fold the live recorder uses and the recovered trip is
             // shaped exactly like a stopped one.
-            val sampleList = SessionRecoveryPolicy.replaySamples(
-                transactions = txList,
-                seed = SynchronizedSample(timestampUtc = "", timestampMonotonic = 0L),
-                merge = { acc, tx -> mergeSample(acc, tx) }
-            )
+            val sampleList = TripRows.replayed(txList)
 
             // One finalization path for STOP, orphan save, journal recovery and raw-log recovery:
             // they had already drifted (this one skipped the altitude/voltage extremes and wrote no
             // sample rows), and drift between copies of the same job is how a trip ends up half
             // saved.
-            finalizeSession(
+            val saved = finalizeSession(
                 metadata = metadata,
                 txList = txList,
                 sampleList = sampleList,
                 rawLogFile = file,
-                recovered = true
+                recovered = true,
+                useLiveAltitude = false
             )
 
             loadSavedRecordings()
-            RecoveryOutcome.Recovered(sessionId, txList.size)
+            val missing = saved?.let { it.notWritten + missingParts(sessionId, it.transactionCount) }.orEmpty()
+            if (missing.isNotEmpty()) RecoveryOutcome.Failed("not saved completely (${missing.distinct().joinToString()})")
+            else RecoveryOutcome.Recovered(sessionId, txList.size)
         } catch (e: Exception) {
             e.printStackTrace()
             RecoveryOutcome.Failed(e.message ?: e.javaClass.simpleName)
         }
+    }
+
+    private fun rowFromRawLog(t: com.example.analysis.RawLogRecovery.Telemetry): TransactionRecord {
+        val pidDef = com.example.model.StandardPidCatalog.lookup(t.pidHex2)
+        // decode() needs the payload WITH its "41 <pid>" header - handing it the
+        // bare data bytes returns INVALID_RESPONSE (strict malformed-frame rule).
+        val decoded = com.example.protocol.PidDecoder.decode(pidDef, t.decodeBytes)
+        return TransactionRecord(
+            timestampUtc = iso(t.epochMillis),
+            timestampMonotonic = t.epochMillis,
+            direction = Direction.RX,
+            canRxId = t.canId,
+            requestHex = "01${t.pidHex2}",
+            responseHex = t.responseHex,
+            service = "01",
+            pid = pidDef.pid,
+            rawPayload = t.payloadBytes.joinToString("") { "%02X".format(it) },
+            decodedParameter = decoded.parameterName,
+            decodedValue = decoded.numericValue,
+            decodedValueDisplay = decoded.displayValue,
+            unit = decoded.unit,
+            responseStatus = ResponseStatus.OK
+        )
     }
 
     /**

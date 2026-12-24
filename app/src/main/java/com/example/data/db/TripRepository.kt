@@ -21,6 +21,11 @@ import java.util.Locale
 import java.util.UUID
 
 class TripRepository(context: Context) {
+    private companion object {
+        /** About three hours of driving. Longer trips are loaded without the texts of every row. */
+        const val FULL_ROWS = 120_000
+    }
+
 
     private val db = AppDatabase.getInstance(context)
     private val tripDao = db.tripDao()
@@ -135,7 +140,8 @@ class TripRepository(context: Context) {
     }
 
     suspend fun getSamplesForTrip(tripId: String): List<TelemetrySampleEntity> = withContext(Dispatchers.IO) {
-        sampleDao.getSamplesForTrip(tripId)
+        if (sampleDao.countSamplesForTrip(tripId) > FULL_ROWS) sampleDao.getValuesForTrip(tripId)
+        else sampleDao.getSamplesForTrip(tripId)
     }
 
     suspend fun getRawLogsForTrip(tripId: String): List<RawLogEntity> = withContext(Dispatchers.IO) {
@@ -238,7 +244,7 @@ class TripRepository(context: Context) {
 
     suspend fun runAiCarDoctorAnalysis(tripId: String): CarDoctorReport = withContext(Dispatchers.IO) {
         val trip = tripDao.getTripById(tripId) ?: throw IllegalArgumentException("Trip $tripId not found")
-        val samples = sampleDao.getSamplesForTrip(tripId)
+        val samples = getSamplesForTrip(tripId)
         val events = eventDao.getEventsForTrip(tripId)
 
         val report = ruleBasedEngine.analyzeTrip(trip, samples, events)

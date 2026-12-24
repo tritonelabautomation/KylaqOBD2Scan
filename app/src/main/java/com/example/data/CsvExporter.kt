@@ -89,13 +89,15 @@ object CsvExporter {
         file: File,
         metadata: RecordingMetadata,
         transactions: List<TransactionRecord>
-    ) {
+    ) = exportTransactionsToCsv(file, metadata, TripRows.of(transactions))
+
+    fun exportTransactionsToCsv(file: File, metadata: RecordingMetadata, transactions: TripRows<TransactionRecord>) {
         AtomicFiles.write(file) { temp ->
-            FileWriter(temp).use { writer ->
+            FileWriter(temp).buffered().use { writer ->
                 // Header row
                 writer.append(TRANSACTIONS_HEADER).append("\n")
-                for (tx in transactions) {
-                    writer.append(transactionRow(metadata.sessionId, tx)).append("\n")
+                transactions.read { rows ->
+                    for (tx in rows) writer.append(transactionRow(metadata.sessionId, tx)).append("\n")
                 }
             }
         }
@@ -110,16 +112,18 @@ object CsvExporter {
     fun exportSynchronizedSamplesToCsv(
         file: File,
         samples: List<SynchronizedSample>
-    ) {
+    ) = exportSynchronizedSamplesToCsv(file, TripRows.of(samples))
+
+    fun exportSynchronizedSamplesToCsv(file: File, samples: TripRows<SynchronizedSample>) {
         AtomicFiles.write(file) { temp ->
-            FileWriter(temp).use { writer ->
+            FileWriter(temp).buffered().use { writer ->
                 // Header row
                 // altitude_m appended last (owner 2026-09-15): existing column order stays stable
                 // for anything that already reads these files, and a blank cell means "no GPS
                 // altitude for this sample" rather than 0 m.
                 writer.append(SAMPLES_HEADER).append("\n")
-                for (sample in samples) {
-                    writer.append(sampleRow(sample)).append("\n")
+                samples.read { rows ->
+                    for (sample in rows) writer.append(sampleRow(sample)).append("\n")
                 }
             }
         }
@@ -146,51 +150,74 @@ object CsvExporter {
     fun readTransactionsFromCsv(file: File, mustBeComplete: Boolean = false): List<TransactionRecord> {
         val out = mutableListOf<TransactionRecord>()
         if (!file.exists()) return out
-        runCatching {
-            file.useLines { linesSequence ->
-                var isHeader = true
-                for (rawLine in linesSequence) {
-                    if (isHeader) {
-                        isHeader = false
-                        continue
-                    }
-                    val line = rawLine.trim()
-                    if (line.isEmpty()) continue
-                    val p = splitCsvLine(line)
-                    if (p.size < 9) continue
-                    val dirStr = p.getOrNull(3).orEmpty()
-                    val canId = p.getOrNull(4).orEmpty()
-                    val direction = runCatching { com.example.model.Direction.valueOf(dirStr) }
-                        .getOrDefault(com.example.model.Direction.RX)
-                    val status = runCatching { com.example.model.ResponseStatus.valueOf(p.getOrNull(13).orEmpty()) }
-                        .getOrDefault(com.example.model.ResponseStatus.OK)
-                    val stamp = p.getOrNull(1).orEmpty()
-                    val mono = p.getOrNull(2)?.toLongOrNull() ?: (RecordTime.parseMillis(stamp) ?: 0L)
-                    val valueStr = p.getOrNull(11).orEmpty()
-                    out.add(
-                        TransactionRecord(
-                            timestampUtc = stamp,
-                            timestampMonotonic = mono,
-                            direction = direction,
-                            canTxId = if (direction == com.example.model.Direction.TX) canId else "",
-                            canRxId = if (direction != com.example.model.Direction.TX) canId else "",
-                            requestHex = p.getOrNull(5).orEmpty(),
-                            responseHex = p.getOrNull(6).orEmpty(),
-                            service = p.getOrNull(7).orEmpty(),
-                            pid = p.getOrNull(8).orEmpty(),
-                            rawPayload = p.getOrNull(10).orEmpty(),
-                            decodedParameter = p.getOrNull(9).orEmpty(),
-                            decodedValue = valueStr.toDoubleOrNull(),
-                            decodedValueDisplay = valueStr,
-                            unit = p.getOrNull(12).orEmpty(),
-                            responseStatus = status,
-                            errorMessage = p.getOrNull(14)?.ifBlank { null }
-                        )
-                    )
-                }
-            }
-        }.onFailure { if (mustBeComplete) throw it }
+        runCatching { file.useLines { lines -> transactionSequence(lines).forEach { out.add(it) } } }
+            .onFailure { if (mustBeComplete) throw it }
         return out
+    }
+
+    /** The last [count] rows, without keeping the rest of the file in memory. */
+    fun readLastTransactions(file: File, count: Int): List<TransactionRecord> {
+        val tail = ArrayDeque<String>(count + 1)
+        file.useLines { lines ->
+            for (line in lines.drop(1)) {
+                tail.addLast(line)
+                if (tail.size > count) tail.removeFirst()
+            }
+        }
+        return tail.mapNotNull { parseTransaction(it) }
+    }
+
+    /** Time of the last complete row, read from the end of the file. */
+    fun lastRowMillis(file: File): Long? = lastLines(file).asReversed()
+        .firstNotNullOfOrNull { line -> splitCsvLine(line).getOrNull(1)?.let { RecordTime.parseMillis(it) } }
+
+    /** The last 8 KB as lines, without the first one, which is usually cut. */
+    fun lastLines(file: File): List<String> {
+        if (!file.isFile) return emptyList()
+        java.io.RandomAccessFile(file, "r").use { f ->
+            val bytes = ByteArray(minOf(8192L, f.length()).toInt())
+            f.seek(f.length() - bytes.size)
+            f.readFully(bytes)
+            return String(bytes).split("\n").drop(1)
+        }
+    }
+
+    /** The rows of a transactions file, header first. */
+    fun transactionSequence(lines: Sequence<String>): Sequence<TransactionRecord> =
+        lines.drop(1).mapNotNull { parseTransaction(it) }
+
+    private fun parseTransaction(rawLine: String): TransactionRecord? {
+        val line = rawLine.trim()
+        if (line.isEmpty()) return null
+        val p = splitCsvLine(line)
+        if (p.size < 9) return null
+        val dirStr = p.getOrNull(3).orEmpty()
+        val canId = p.getOrNull(4).orEmpty()
+        val direction = runCatching { com.example.model.Direction.valueOf(dirStr) }
+            .getOrDefault(com.example.model.Direction.RX)
+        val status = runCatching { com.example.model.ResponseStatus.valueOf(p.getOrNull(13).orEmpty()) }
+            .getOrDefault(com.example.model.ResponseStatus.OK)
+        val stamp = p.getOrNull(1).orEmpty()
+        val mono = p.getOrNull(2)?.toLongOrNull() ?: (RecordTime.parseMillis(stamp) ?: 0L)
+        val valueStr = p.getOrNull(11).orEmpty()
+        return TransactionRecord(
+                timestampUtc = stamp,
+                timestampMonotonic = mono,
+                direction = direction,
+                canTxId = if (direction == com.example.model.Direction.TX) canId else "",
+                canRxId = if (direction != com.example.model.Direction.TX) canId else "",
+                requestHex = p.getOrNull(5).orEmpty(),
+                responseHex = p.getOrNull(6).orEmpty(),
+                service = p.getOrNull(7).orEmpty(),
+                pid = p.getOrNull(8).orEmpty(),
+                rawPayload = p.getOrNull(10).orEmpty(),
+                decodedParameter = p.getOrNull(9).orEmpty(),
+                decodedValue = valueStr.toDoubleOrNull(),
+                decodedValueDisplay = valueStr,
+                unit = p.getOrNull(12).orEmpty(),
+                responseStatus = status,
+                errorMessage = p.getOrNull(14)?.ifBlank { null }
+        )
     }
 
     /**
@@ -260,49 +287,48 @@ object CsvExporter {
     fun readSamplesFromCsv(file: File): List<SynchronizedSample> {
         val out = mutableListOf<SynchronizedSample>()
         if (!file.exists()) return out
-        runCatching {
-            file.useLines { linesSequence ->
-                var isHeader = true
-                // Hand-entered trips are the one case where the old column really held L/h.
-                var toGs = 1.0
-                for (rawLine in linesSequence) {
-                    if (isHeader) {
-                        isHeader = false
-                        if (file.name.startsWith("manual_") && "fuel_rate_L_h" in rawLine) {
-                            toGs = com.example.engine.PowertrainModel.FUEL_DENSITY_G_PER_L / 3600.0
-                        }
-                        continue
-                    }
-                    val line = rawLine.trim()
-                    if (line.isEmpty()) continue
-                    val p = splitCsvLine(line)
-                    if (p.size < 15) continue
-                    val stamp = p[0]
-                    out.add(
-                        SynchronizedSample(
-                            timestampUtc = stamp,
-                            timestampMonotonic = RecordTime.parseMillis(stamp) ?: 0L,
-                            rpm = p[1].toDoubleOrNull(),
-                            speedKmh = p[2].toDoubleOrNull(),
-                            engineLoadPct = p[3].toDoubleOrNull(),
-                            mapKpa = p[4].toDoubleOrNull(),
-                            throttlePct = p[5].toDoubleOrNull(),
-                            acceleratorPct = p[6].toDoubleOrNull(),
-                            coolantC = p[7].toDoubleOrNull(),
-                            iatC = p[8].toDoubleOrNull(),
-                            ambientC = p[9].toDoubleOrNull(),
-                            fuelRateGs = p[10].toDoubleOrNull()?.let { it * toGs },
-                            engineTorquePct = p[11].toDoubleOrNull(),
-                            voltageV = p[12].toDoubleOrNull(),
-                            fuelPressureRaw = p[13].ifBlank { null },
-                            boostPressureRaw = p[14].ifBlank { null },
-                            altitudeM = p.getOrNull(15)?.toDoubleOrNull()
-                        )
-                    )
-                }
-            }
-        }
+        runCatching { file.useLines { lines -> sampleSequence(file, lines).forEach { out.add(it) } } }
         return out
+    }
+
+    /** The rows of a samples file, header first. */
+    fun sampleSequence(file: File, lines: Sequence<String>): Sequence<SynchronizedSample> {
+        // Hand-entered trips are the one case where the old column really held L/h.
+        var toGs = 1.0
+        return lines.mapIndexedNotNull { i, line ->
+            if (i > 0) return@mapIndexedNotNull parseSample(line, toGs)
+            if (file.name.startsWith("manual_") && "fuel_rate_L_h" in line) {
+                toGs = com.example.engine.PowertrainModel.FUEL_DENSITY_G_PER_L / 3600.0
+            }
+            null
+        }
+    }
+
+    private fun parseSample(rawLine: String, toGs: Double): SynchronizedSample? {
+        val line = rawLine.trim()
+        if (line.isEmpty()) return null
+        val p = splitCsvLine(line)
+        if (p.size < 15) return null
+        val stamp = p[0]
+        return SynchronizedSample(
+                timestampUtc = stamp,
+                timestampMonotonic = RecordTime.parseMillis(stamp) ?: 0L,
+                rpm = p[1].toDoubleOrNull(),
+                speedKmh = p[2].toDoubleOrNull(),
+                engineLoadPct = p[3].toDoubleOrNull(),
+                mapKpa = p[4].toDoubleOrNull(),
+                throttlePct = p[5].toDoubleOrNull(),
+                acceleratorPct = p[6].toDoubleOrNull(),
+                coolantC = p[7].toDoubleOrNull(),
+                iatC = p[8].toDoubleOrNull(),
+                ambientC = p[9].toDoubleOrNull(),
+                fuelRateGs = p[10].toDoubleOrNull()?.let { it * toGs },
+                engineTorquePct = p[11].toDoubleOrNull(),
+                voltageV = p[12].toDoubleOrNull(),
+                fuelPressureRaw = p[13].ifBlank { null },
+                boostPressureRaw = p[14].ifBlank { null },
+                altitudeM = p.getOrNull(15)?.toDoubleOrNull()
+        )
     }
 
     /** RFC-4180-ish split: commas inside quotes stay inside their cell. */

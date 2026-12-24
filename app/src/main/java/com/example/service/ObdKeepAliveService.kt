@@ -403,15 +403,10 @@ class ObdKeepAliveService : Service() {
                             autoRecordEnabled = container.settingsRepository.autoRecord.value,
                             engineOffSinceMs = engineOffSinceMs,
                             nowMs = now,
-                            sessionAgeMs = container.recordingManager.currentSessionAgeMs(now)
+                            sessionAgeMs = container.recordingManager.currentSessionAgeMs()
                         )
                         when (decision) {
                             AutoRecordPolicy.Decision.START_RECORDING -> {
-                                // The ride X-ray belongs to the drive about to start. When the UI
-                                // opens a session it resets this itself; a drive opened here, in the
-                                // background, would otherwise inherit the previous drive's X-ray and
-                                // report it as part of this one.
-                                container.obdScheduler.rideRecorder.reset()
                                 // Resume, not reopen: a drive cut off by a process death inside
                                 // the resume window continues in its own session - one drive,
                                 // one trip (owner 2026-09-21: the shredded 31 km drive).
@@ -421,7 +416,7 @@ class ObdKeepAliveService : Service() {
                                 startForegroundCompat(true)
                             }
                             AutoRecordPolicy.Decision.STOP_RECORDING -> {
-                                container.recordingManager.stopRecording()
+                                container.recordingManager.stopRecording(continuable = true)
                                 container.gpsManager.stopTracking()
                                 lastRecordingState = false
                                 startForegroundCompat(false)

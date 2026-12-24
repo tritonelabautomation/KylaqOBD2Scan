@@ -75,7 +75,9 @@ object ThreeWayFuelComparator {
         tankCapacityL: Double = PowertrainModel.TANK_CAPACITY_L
     ): ThreeWayComparison {
         val distance = if (fuelSummary.distanceKm > 0.05) fuelSummary.distanceKm else midData.distanceKm
-        val durationMin = if (fuelSummary.durationSeconds > 0) fuelSummary.durationSeconds / 60 else midData.durationMinutes.toLong()
+        // The car's display does not count a stop inside the trip.
+        val tripSeconds = if (fuelSummary.drivingSeconds > 0) fuelSummary.drivingSeconds else fuelSummary.durationSeconds
+        val durationMin = if (tripSeconds > 0) tripSeconds / 60 else midData.durationMinutes.toLong()
 
         // ── Factor 3: Vehicle Cluster MID (Ground-truth cluster display) ───────────────
         val f3KmL = midData.avgFuelEconomyKmL
@@ -197,11 +199,17 @@ object ThreeWayFuelComparator {
         }
         val closestFactor = if (f1AbsError <= f2AbsError) 1 else 2
 
-        val calibrationRatio = if (f1Liters > 0.01 && f3Liters > 0.01) f1Liters / f3Liters else null
         val distDiff = if (fuelSummary.distanceKm > 0.05 && midData.distanceKm > 0.05) abs(fuelSummary.distanceKm - midData.distanceKm) else null
-        val durDiff = if (fuelSummary.durationSeconds > 0 && midData.durationMinutes > 0) abs((fuelSummary.durationSeconds / 60) - midData.durationMinutes) else null
+        // A photo of another distance (taken before the trip went on, or after the display was reset)
+        // must not calibrate anything.
+        val sameTrip = distDiff == null || distDiff <= maxOf(2.0, 0.1 * fuelSummary.distanceKm)
+        val calibrationRatio = if (sameTrip && f1Liters > 0.01 && f3Liters > 0.01) f1Liters / f3Liters else null
+        val durDiff = if (tripSeconds > 0 && midData.durationMinutes > 0) abs((tripSeconds / 60) - midData.durationMinutes) else null
 
         val primaryVerdict = buildString {
+            if (!sameTrip) {
+                append(String.format(Locale.US, "The photo shows %.0f km, but this trip has %.0f km, so it is not used for calibration. Take a new photo at the end of the trip. ", midData.distanceKm, fuelSummary.distanceKm))
+            }
             if (f1ErrorPct != null && abs(f1ErrorPct) <= 6.0) {
                 append(String.format(Locale.US, "OBD Fuel Integration (Factor 1) matches MID (Factor 3) with remarkable precision (%.1f km/L vs %.1f km/L, only %.1f%% delta). ", f1KmL ?: 0.0, f3KmL, abs(f1ErrorPct)))
             } else if (f1KmL != null) {
@@ -220,6 +228,7 @@ object ThreeWayFuelComparator {
         }
 
         val recommendation = when {
+            !sameTrip -> "Take the photo of \"Since start\" at the end of the last part of the trip. A stop of less than 120 minutes belongs to the same trip, in the car and in this app."
             f1ErrorPct != null && abs(f1ErrorPct) <= 5.0 ->
                 "Factor 1 (OBD Mass Integration) is your most reliable ground truth for daily commute tracking."
             f1ErrorPct != null && f1ErrorPct < -5.0 ->

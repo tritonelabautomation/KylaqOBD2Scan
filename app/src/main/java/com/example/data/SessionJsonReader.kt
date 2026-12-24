@@ -48,10 +48,10 @@ object SessionJsonReader {
             var meta: RecordingMetadata? = null
             JsonReader(input).use { jr ->
                 jr.beginObject()
-                while (jr.hasNext()) {
+                // The readings come after it and can be hundreds of MB: stop here.
+                while (meta == null && jr.hasNext()) {
                     if (jr.nextName() == "sessionMetadata") meta = readMetaObject(jr) else jr.skipValue()
                 }
-                jr.endObject()
             }
             meta
         } catch (_: Exception) {
@@ -61,6 +61,8 @@ object SessionJsonReader {
     /** Data-row count of a transactions CSV without holding any row: header excluded. */
     fun countTransactionRows(file: File): Int {
         if (!file.isFile) return 0
+        val state = file.length() to file.lastModified()
+        counted[file.path]?.let { (known, rows) -> if (known == state) return rows }
         var rows = 0
         var first = true
         try {
@@ -77,8 +79,12 @@ object SessionJsonReader {
         } catch (_: Exception) {
             return 0
         }
+        counted[file.path] = state to rows
         return rows
     }
+
+    /** Row count per file while the file is unchanged: every trip is counted again at each refresh of the list. */
+    private val counted = java.util.concurrent.ConcurrentHashMap<String, Pair<Pair<Long, Long>, Int>>()
 
     /**
      * Rewrites the document with `sessionMetadata.sessionName` replaced by [newName].

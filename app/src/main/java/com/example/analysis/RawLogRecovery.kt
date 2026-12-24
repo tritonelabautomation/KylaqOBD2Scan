@@ -105,64 +105,8 @@ object RawLogRecovery {
         file: java.io.File,
         tz: TimeZone = com.example.data.RecordTime.zone
     ): List<Telemetry> {
-        val anchorMillis = file.lastModified()
-        val cal = Calendar.getInstance(tz).apply {
-            timeInMillis = anchorMillis
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val dayStart = cal.timeInMillis
-
         val out = mutableListOf<Telemetry>()
-        runCatching {
-            file.useLines { lines ->
-                for (line in lines) {
-                    val epoch: Long
-                    val dirGroup: String
-                    val bodyGroup: String
-
-                    val dated = DATED_LINE.matchEntire(line)
-                    if (dated != null) {
-                        // The line states its own date - use it exactly, no anchoring heuristic.
-                        epoch = Calendar.getInstance(tz).apply {
-                            clear()
-                            set(
-                                dated.groupValues[1].toInt(),
-                                dated.groupValues[2].toInt() - 1,
-                                dated.groupValues[3].toInt(),
-                                dated.groupValues[4].toInt(),
-                                dated.groupValues[5].toInt(),
-                                dated.groupValues[6].toInt()
-                            )
-                            set(Calendar.MILLISECOND, dated.groupValues[7].toInt())
-                        }.timeInMillis
-                        dirGroup = dated.groupValues[8]
-                        bodyGroup = dated.groupValues[9]
-                    } else {
-                        val m = LINE.matchEntire(line) ?: continue
-                        val hours = m.groupValues[1].toLong()
-                        val minutes = m.groupValues[2].toLong()
-                        val seconds = m.groupValues[3].toLong()
-                        val millis = m.groupValues[4].toLong()
-                        val timeOfDay = ((hours * 60 + minutes) * 60 + seconds) * 1000 + millis
-                        var guessed = dayStart + timeOfDay
-                        // Drive ended just after midnight: an evening time-of-day would land ~24 h in
-                        // the future relative to the anchor - it belongs to the previous day.
-                        if (guessed - anchorMillis > 12L * 3_600_000L) guessed -= 24L * 3_600_000L
-                        epoch = guessed
-                        dirGroup = m.groupValues[5]
-                        bodyGroup = m.groupValues[6]
-                    }
-
-                    if (dirGroup == "TX >") continue
-                    val (canId, frameHex) = splitCanId(bodyGroup)
-                    val t = telemetryFromFrame(epoch, canId, frameHex) ?: continue
-                    out += t
-                }
-            }
-        }
+        runCatching { file.useLines { lines -> telemetrySequence(lines, file.lastModified(), tz).forEach { out += it } } }
         return out
     }
 
@@ -188,6 +132,19 @@ object RawLogRecovery {
         anchorMillis: Long,
         tz: TimeZone = com.example.data.RecordTime.zone
     ): List<Telemetry> {
+        return telemetrySequence(text.lineSequence(), anchorMillis, tz).toList()
+    }
+
+    /** Time of the last dated line. Null for logs of builds before 1.0.337, whose lines have no date. */
+    fun lastLineMillis(file: java.io.File): Long? = com.example.data.CsvExporter.lastLines(file).asReversed()
+        .firstOrNull { DATED_LINE.matches(it) }?.let { com.example.data.RecordTime.parseMillis(it.take(23).replace(' ', 'T')) }
+
+    /** One line after the other, for logs of any length. */
+    fun telemetrySequence(
+        lines: Sequence<String>,
+        anchorMillis: Long,
+        tz: TimeZone = com.example.data.RecordTime.zone
+    ): Sequence<Telemetry> {
         val cal = Calendar.getInstance(tz).apply {
             timeInMillis = anchorMillis
             set(Calendar.HOUR_OF_DAY, 0)
@@ -197,8 +154,7 @@ object RawLogRecovery {
         }
         val dayStart = cal.timeInMillis
 
-        val out = mutableListOf<Telemetry>()
-        for (line in text.lineSequence()) {
+        return lines.mapNotNull { line ->
             val epoch: Long
             val dirGroup: String
             val bodyGroup: String
@@ -221,7 +177,7 @@ object RawLogRecovery {
                 dirGroup = dated.groupValues[8]
                 bodyGroup = dated.groupValues[9]
             } else {
-                val m = LINE.matchEntire(line) ?: continue
+                val m = LINE.matchEntire(line) ?: return@mapNotNull null
                 val hours = m.groupValues[1].toLong()
                 val minutes = m.groupValues[2].toLong()
                 val seconds = m.groupValues[3].toLong()
@@ -236,12 +192,10 @@ object RawLogRecovery {
                 bodyGroup = m.groupValues[6]
             }
 
-            if (dirGroup == "TX >") continue
+            if (dirGroup == "TX >") return@mapNotNull null
             val (canId, frameHex) = splitCanId(bodyGroup)
-            val t = telemetryFromFrame(epoch, canId, frameHex) ?: continue
-            out += t
+            telemetryFromFrame(epoch, canId, frameHex)
         }
-        return out
     }
 
     /** Splits a line body into CAN id + compact frame hex, handling both stored shapes. */
