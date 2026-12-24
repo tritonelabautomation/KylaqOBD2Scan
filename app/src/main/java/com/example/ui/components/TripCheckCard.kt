@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Intent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -8,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -26,6 +28,7 @@ fun TripCheckCard() {
     val state by runner.state.collectAsState()
     val autoSend by settings.tripCheckAutoSend.collectAsState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var report by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -74,7 +77,7 @@ fun TripCheckCard() {
     report?.let { text ->
         AlertDialog(
             onDismissRequest = { report = null },
-            title = { Text("This text will be public") },
+            title = { Text("SEND makes this text public") },
             text = {
                 Text(
                     text, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
@@ -84,10 +87,17 @@ fun TripCheckCard() {
             confirmButton = {
                 TextButton(onClick = {
                     report = null
-                    scope.launch { message = if (runner.send()) "Report sent." else "Not sent: no internet, or this app version has no GitHub key." }
+                    scope.launch { message = runner.send()?.let { "Not sent: $it." } ?: "Report sent." }
                 }) { Text("SEND") }
             },
-            dismissButton = { TextButton(onClick = { report = null }) { Text("CANCEL") } }
+            dismissButton = {
+                // Works without a GitHub key: the owner picks the app and the receiver.
+                TextButton(onClick = {
+                    val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                    context.startActivity(Intent.createChooser(share, "Share trip check report"))
+                }) { Text("SHARE") }
+                TextButton(onClick = { report = null }) { Text("CANCEL") }
+            }
         )
     }
 }

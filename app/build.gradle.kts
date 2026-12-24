@@ -66,7 +66,7 @@ val computedVersionName = if (githubRunNumber > 0) "1.0.$githubRunNumber" else "
 val updateRepoSlug = System.getenv("GITHUB_REPOSITORY") ?: "tritonelabautomation/KylaqOBD2Scan"
 val updateFeedUrl = "https://github.com/$updateRepoSlug/releases/latest/download/latest.json"
 val updateApkUrl = "https://github.com/$updateRepoSlug/releases/latest/download/KylaqOBD2Scan.apk"
-// Crash auto-report token: optional fine-grained PAT with issues:write + contents:write for crash-auto label.
+// Crash auto-report token: optional fine-grained PAT with issues:write ONLY (it can be extracted from the APK).
 // Stored as secret CRASH_REPORT_TOKEN in GitHub Actions and as .env CRASH_REPORT_TOKEN locally.
 // Empty = no GitHub auto-push, crash still saved to crash_logs + Drive backup.
 val crashReportToken = System.getenv("CRASH_REPORT_TOKEN") ?: ""

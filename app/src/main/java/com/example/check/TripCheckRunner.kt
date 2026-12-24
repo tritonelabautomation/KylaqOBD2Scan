@@ -84,19 +84,19 @@ class TripCheckRunner(
     /** The exact text that [send] uploads, or null when there is nothing new. */
     fun report(): String? = buildReport(load().values.filter { it.isUnsent }.map { it.result })
 
-    /** Sends all unsent problems as ONE GitHub issue. */
-    suspend fun send(): Boolean = oneAtATime.withLock {
+    /** Sends all unsent problems as ONE GitHub issue. Null when sent, else the reason why not. */
+    suspend fun send(): String? = oneAtATime.withLock {
         val entries = load()
         val unsent = entries.values.filter { it.isUnsent }
-        val text = buildReport(unsent.map { it.result }) ?: return@withLock false
-        val ok = GithubCrashUploader.createIssueIfConfigured(
+        val text = buildReport(unsent.map { it.result }) ?: return@withLock "there is nothing new to send"
+        val failure = GithubCrashUploader.createIssueIfConfigured(
             "Trip check: ${unsent.size} trip(s) with problems", text, listOf("trip-check", "auto-reported")
         )
-        if (ok) {
+        if (failure == null) {
             save(entries.mapValues { (_, e) -> if (e.isUnsent) e.copy(sent = true) else e })
             publish(load(), running = false)
         }
-        ok
+        failure
     }
 
     private data class Entry(val fingerprint: String, val result: TripCheck.Result, val sent: Boolean) {

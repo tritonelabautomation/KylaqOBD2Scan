@@ -44,7 +44,7 @@ Owner request: "is there a way you can read reach app crash logs everything auto
 - Issue body labeled auto-reported, public repo — owner aware
 
 ### 6. Token setup (enables GitHub auto-push)
-- Create fine-grained PAT: repo `tritonelabautomation/KylaqOBD2Scan`, permissions `Issues: Read+Write`, `Contents: Read+Write`, `Actions: Read+Write`
+- Create fine-grained PAT: repo `tritonelabautomation/KylaqOBD2Scan`, permissions `Issues: Read+Write` only. Never add Contents or Actions: the key is inside the public APK and can be extracted
 - Add as GitHub secret `CRASH_REPORT_TOKEN`
 - Add to local `.env`: `CRASH_REPORT_TOKEN=github_pat_...`
 - `app/build.gradle.kts` injects as `BuildConfig.CRASH_REPORT_TOKEN` + `CRASH_REPORT_REPO`

@@ -104,4 +104,13 @@ class TripCheckTest {
         assertFalse("no dates", Regex("20\\d\\d-\\d\\d").containsMatchIn(text))
         assertFalse("no odometer", "4000" in text || "4020" in text)
     }
+
+    @Test
+    fun `a refused report says why`() {
+        val refusal = { code: Int -> com.example.crash.GithubCrashUploader.refusal(code) }
+        assertNull(refusal(201))
+        assertTrue("expired" in refusal(401)!!)
+        assertTrue("may not create issues" in refusal(403)!!)
+        for (code in listOf(302, 404, 410, 422, 500)) assertTrue("$code" in refusal(code)!!)
+    }
 }

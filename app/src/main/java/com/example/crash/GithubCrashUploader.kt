@@ -44,21 +44,36 @@ object GithubCrashUploader {
         }
     }
 
-    /** Creates one issue; false when this build has no key or GitHub refused. */
-    suspend fun createIssueIfConfigured(title: String, body: String, labels: List<String>): Boolean = withContext(Dispatchers.IO) {
+    /** Creates one issue. Null when it was created, else the reason why not, in plain words. */
+    suspend fun createIssueIfConfigured(title: String, body: String, labels: List<String>): String? = withContext(Dispatchers.IO) {
         val token = BuildConfig.CRASH_REPORT_TOKEN.trim()
-        if (token.isBlank()) return@withContext false
+        if (token.isBlank()) return@withContext "this app version has no GitHub key"
         val repo = BuildConfig.CRASH_REPORT_REPO.ifBlank { "tritonelabautomation/KylaqOBD2Scan" }
-        runCatching { postIssue(token, repo, title, body, labels) }.getOrDefault(false)
+        try {
+            refusal(postIssue(token, repo, title, body, labels))
+        } catch (e: java.io.IOException) {
+            "GitHub could not be reached (${e.javaClass.simpleName})"
+        }
+    }
+
+    /** What an HTTP answer of GitHub means for the owner; null when the issue was created. */
+    internal fun refusal(code: Int): String? = when (code) {
+        in 200..299 -> null
+        401 -> "GitHub refused the key (401): it has expired or was deleted"
+        403 -> "GitHub refused (403): the key may not create issues, or too many requests"
+        404 -> "GitHub refused (404): the key has no access to this repository"
+        410 -> "GitHub refused (410): issues are switched off in this repository"
+        else -> "GitHub answered with error $code"
     }
 
     private fun createIssue(token: String, repo: String, context: Context, file: File, crashText: String): Boolean =
         postIssue(
             token, repo, CrashReporter.buildIssueTitle(crashText), CrashReporter.buildIssueBody(context, file, crashText),
             listOf("crash-auto", "auto-reported", "bug")
-        )
+        ) in 200..299
 
-    private fun postIssue(token: String, repo: String, title: String, body: String, labels: List<String>): Boolean {
+    /** Returns GitHub's HTTP status code. */
+    private fun postIssue(token: String, repo: String, title: String, body: String, labels: List<String>): Int {
         val url = URL("https://api.github.com/repos/$repo/issues")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -85,7 +100,7 @@ object GithubCrashUploader {
             conn.errorStream?.bufferedReader()?.readText()?.take(1000) ?: ""
         }
         Log.i(TAG, "GitHub issue create $code: $response")
-        return code in 200..299
+        return code
     }
 
     private fun dispatchCrashIngest(token: String, repo: String, file: File, crashText: String): Boolean {
