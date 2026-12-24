@@ -99,6 +99,9 @@ interface TelemetrySampleDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSample(sample: TelemetrySampleEntity)
 
+    @Query("SELECT COUNT(*) FROM telemetry_samples WHERE tripId = :tripId")
+    suspend fun countSamplesForTrip(tripId: String): Int
+
     @Query("DELETE FROM telemetry_samples WHERE tripId = :tripId")
     suspend fun deleteSamplesForTrip(tripId: String)
 

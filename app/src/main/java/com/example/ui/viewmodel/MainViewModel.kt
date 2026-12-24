@@ -838,6 +838,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refreshLocationPermissionState()
         cloudBackupManager.onAppStart()
+        AppContainer.tripCheckRunner.requestCheck()
     }
 
     init {
@@ -865,7 +866,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshUnsavedRawLogs()
                 }
                 // Every finished trip, whoever stopped it (screen, notification, Android Auto).
-                if (wasRecording && !recording) cloudBackupManager.requestBackup()
+                if (wasRecording && !recording) {
+                    cloudBackupManager.requestBackup()
+                    AppContainer.tripCheckRunner.requestCheck()
+                }
                 wasRecording = recording
             }
         }

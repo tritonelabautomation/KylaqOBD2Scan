@@ -44,7 +44,21 @@ object GithubCrashUploader {
         }
     }
 
-    private fun createIssue(token: String, repo: String, context: Context, file: File, crashText: String): Boolean {
+    /** Creates one issue; false when this build has no key or GitHub refused. */
+    suspend fun createIssueIfConfigured(title: String, body: String, labels: List<String>): Boolean = withContext(Dispatchers.IO) {
+        val token = BuildConfig.CRASH_REPORT_TOKEN.trim()
+        if (token.isBlank()) return@withContext false
+        val repo = BuildConfig.CRASH_REPORT_REPO.ifBlank { "tritonelabautomation/KylaqOBD2Scan" }
+        runCatching { postIssue(token, repo, title, body, labels) }.getOrDefault(false)
+    }
+
+    private fun createIssue(token: String, repo: String, context: Context, file: File, crashText: String): Boolean =
+        postIssue(
+            token, repo, CrashReporter.buildIssueTitle(crashText), CrashReporter.buildIssueBody(context, file, crashText),
+            listOf("crash-auto", "auto-reported", "bug")
+        )
+
+    private fun postIssue(token: String, repo: String, title: String, body: String, labels: List<String>): Boolean {
         val url = URL("https://api.github.com/repos/$repo/issues")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -57,17 +71,10 @@ object GithubCrashUploader {
             readTimeout = 15000
         }
 
-        val title = CrashReporter.buildIssueTitle(crashText)
-        val body = CrashReporter.buildIssueBody(context, file, crashText)
-
         val json = JSONObject().apply {
             put("title", title.take(200))
             put("body", body.take(60000))
-            put("labels", JSONArray().apply {
-                put("crash-auto")
-                put("auto-reported")
-                put("bug")
-            })
+            put("labels", JSONArray(labels))
         }
 
         conn.outputStream.use { it.write(json.toString().toByteArray()) }

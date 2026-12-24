@@ -668,6 +668,15 @@ class SettingsRepository(private val context: Context) {
         _crashReportingEnabled.value = enabled
     }
 
+    /** Off until the owner has read a report and switches it on: reports go to a public place. */
+    private val _tripCheckAutoSend = MutableStateFlow(prefs.getBoolean("trip_check_auto_send", false))
+    val tripCheckAutoSend: StateFlow<Boolean> = _tripCheckAutoSend.asStateFlow()
+
+    fun setTripCheckAutoSend(enabled: Boolean) {
+        prefs.edit().putBoolean("trip_check_auto_send", enabled).apply()
+        _tripCheckAutoSend.value = enabled
+    }
+
     fun crashReportingEnabledSync(): Boolean = prefs.getBoolean("crash_reporting_enabled", true)
 
     // ── Persisted Vehicle VIN (owner 2026-09-24) ────────────────────────────

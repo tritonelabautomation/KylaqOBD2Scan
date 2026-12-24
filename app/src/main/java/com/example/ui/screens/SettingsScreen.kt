@@ -906,6 +906,8 @@ fun SettingsScreen(
                 }
             }
 
+            com.example.ui.components.TripCheckCard()
+
             // ── Fuelio import (owner 2026-09-16) ──────────────────────────────────────
             Card(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),

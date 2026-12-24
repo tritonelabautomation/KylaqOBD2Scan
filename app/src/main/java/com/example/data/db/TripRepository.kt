@@ -290,6 +290,10 @@ class TripRepository(context: Context) {
         report
     }
 
+    suspend fun sampleCountForTrip(tripId: String): Int = withContext(Dispatchers.IO) {
+        sampleDao.countSamplesForTrip(tripId)
+    }
+
     suspend fun deleteSamplesForTrip(tripId: String) = withContext(Dispatchers.IO) {
         sampleDao.deleteSamplesForTrip(tripId)
     }

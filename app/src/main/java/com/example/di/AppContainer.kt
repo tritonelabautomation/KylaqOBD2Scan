@@ -71,6 +71,7 @@ object AppContainer {
     lateinit var obdScheduler: ObdScheduler
     lateinit var pidDiscoveryService: com.example.discovery.PidDiscoveryService
     lateinit var cloudBackupManager: com.example.backup.CloudBackupManager
+    lateinit var tripCheckRunner: com.example.check.TripCheckRunner
     lateinit var catalogRepository: CatalogRepository
     lateinit var fuelLogRepository: FuelLogRepository
     lateinit var carpoolRepository: CarpoolRepository
@@ -111,6 +112,7 @@ object AppContainer {
             )
             pidDiscoveryService = com.example.discovery.PidDiscoveryService(obdScheduler.capabilityManager)
             cloudBackupManager = com.example.backup.CloudBackupManager(appContext, settingsRepository, recordingManager)
+            tripCheckRunner = com.example.check.TripCheckRunner(appContext, recordingManager, settingsRepository)
             fuelLogRepository = FuelLogRepository(appContext)
             carpoolRepository = CarpoolRepository(appContext)
             maintenanceRepository = MaintenanceRepository(appContext)
