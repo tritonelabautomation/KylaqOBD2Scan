@@ -27,10 +27,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * TEST: listens for tyre sensors while the owner has it switched on. Shows values only, saves nothing.
+ * Listens for tyre sensors: while the owner tests it, or during a trip when [TyreTripRecorder] saves them.
  *
  * The OBD adapter shares the phone's Bluetooth radio, so this uses the mode with the least radio time and
- * never starts by itself. It only listens: nothing is paired or sent, other apps still hear the sensors.
+ * is off unless the owner switched one of these on. It only listens: nothing is paired or sent, other apps still hear the sensors.
  */
 class TyreSensorScanner(private val context: Context) {
     data class Sensor(val reading: TyreReading, val rssi: Int, val count: Int, val firstMs: Long, val lastMs: Long)

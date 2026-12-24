@@ -677,6 +677,24 @@ class SettingsRepository(private val context: Context) {
         _tripCheckAutoSend.value = enabled
     }
 
+    /** Off by default: listening shares the Bluetooth radio with the OBD adapter. */
+    private val _saveTyreData = MutableStateFlow(prefs.getBoolean("save_tyre_data", false))
+    val saveTyreData: StateFlow<Boolean> = _saveTyreData.asStateFlow()
+
+    fun setSaveTyreData(enabled: Boolean) {
+        prefs.edit().putBoolean("save_tyre_data", enabled).apply()
+        _saveTyreData.value = enabled
+    }
+
+    private val _tyrePositions = MutableStateFlow(com.example.tyre.TyrePositions.decode(prefs.getString("tyre_positions", null)))
+    val tyrePositions: StateFlow<Map<String, com.example.tyre.TyrePosition>> = _tyrePositions.asStateFlow()
+
+    fun setTyrePosition(sensorId: String, position: com.example.tyre.TyrePosition?) {
+        val changed = com.example.tyre.TyrePositions.assign(_tyrePositions.value, sensorId, position)
+        prefs.edit().putString("tyre_positions", com.example.tyre.TyrePositions.encode(changed)).apply()
+        _tyrePositions.value = changed
+    }
+
     fun crashReportingEnabledSync(): Boolean = prefs.getBoolean("crash_reporting_enabled", true)
 
     // ── Persisted Vehicle VIN (owner 2026-09-24) ────────────────────────────

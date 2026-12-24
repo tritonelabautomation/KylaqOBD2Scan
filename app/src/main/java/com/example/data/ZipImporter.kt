@@ -373,12 +373,16 @@ object ZipImporter {
                     ?.copyTo(File(sessionDir, "$sessionId$suffix"), overwrite = true)
             }
 
+            val tyreFile = unzippedFiles.firstOrNull { it.name.endsWith(SessionJournal.TYRE_SUFFIX, ignoreCase = true) }
+                ?.copyTo(File(sessionDir, "$sessionId${SessionJournal.TYRE_SUFFIX}"), overwrite = true)
+
             // Ensure destination has a self-contained bundle.zip
             val filesForBundle = listOfNotNull(
                 destJson.takeIf { it.exists() },
                 destTxCsv.takeIf { it.exists() },
                 destSampleCsv.takeIf { it.exists() },
-                destRaw.takeIf { it.exists() }
+                destRaw.takeIf { it.exists() },
+                tyreFile
             ) + routeFiles
             if (filesForBundle.isNotEmpty()) {
                 ZipExporter.createTripZip(destBundleZip, filesForBundle)

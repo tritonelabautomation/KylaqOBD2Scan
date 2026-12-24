@@ -56,10 +56,11 @@ class SessionJournal(private val journalDir: File) {
         const val TX_SUFFIX = "_transactions.csv"
         const val SAMPLE_SUFFIX = "_samples.csv"
         const val ROUTE_SUFFIX = "_route.csv"
+        const val TYRE_SUFFIX = com.example.tyre.TyreTripLog.SUFFIX
         const val META_SUFFIX = ".meta"
         const val FINISHED_SUFFIX = ".finished"
 
-        private val SUFFIXES = listOf(TX_SUFFIX, SAMPLE_SUFFIX, ROUTE_SUFFIX, META_SUFFIX, FINISHED_SUFFIX)
+        private val SUFFIXES = listOf(TX_SUFFIX, SAMPLE_SUFFIX, ROUTE_SUFFIX, TYRE_SUFFIX, META_SUFFIX, FINISHED_SUFFIX)
 
         /** `<sessionId>_transactions.csv` -> `<sessionId>`; null for anything else. */
         fun sessionIdOf(fileName: String): String? {
@@ -93,6 +94,8 @@ class SessionJournal(private val journalDir: File) {
     fun txFile(id: String) = File(journalDir, "$id$TX_SUFFIX")
     fun sampleFile(id: String) = File(journalDir, "$id$SAMPLE_SUFFIX")
     fun routeFile(id: String) = File(journalDir, "$id$ROUTE_SUFFIX")
+    /** Exists only when tyre readings were saved during the trip. */
+    fun tyreFile(id: String) = File(journalDir, "$id$TYRE_SUFFIX")
     fun metaFile(id: String) = File(journalDir, "$id$META_SUFFIX")
     fun finishedFile(id: String) = File(journalDir, "$id$FINISHED_SUFFIX")
 
@@ -189,6 +192,20 @@ class SessionJournal(private val journalDir: File) {
     }
 
     /**
+     * Appends tyre readings. Rare (a few rows a minute), so the file is opened for each call. A failure
+     * is only logged: it must not make a complete OBD journal look incomplete.
+     */
+    fun appendTyreRows(id: String, rows: List<String>) {
+        try {
+            val file = tyreFile(id)
+            val header = if (file.length() == 0L) com.example.tyre.TyreTripLog.HEADER + "\n" else ""
+            FileWriter(file, true).use { it.write(header + rows.joinToString("\n", postfix = "\n")) }
+        } catch (e: Exception) {
+            android.util.Log.e("SessionJournal", "tyre rows not saved", e)
+        }
+    }
+
+    /**
      * Marks the session cleanly finished. Only `stopRecording()` calls this, so the ABSENCE of
      * the marker is what identifies a session the process died during.
      */
@@ -264,7 +281,7 @@ class SessionJournal(private val journalDir: File) {
 
     /** Deletes every journal artefact of a finalized session (the trip files already exist). */
     fun discard(id: String) {
-        for (f in listOf(txFile(id), sampleFile(id), routeFile(id), metaFile(id), finishedFile(id))) {
+        for (f in listOf(txFile(id), sampleFile(id), routeFile(id), tyreFile(id), metaFile(id), finishedFile(id))) {
             runCatching { if (f.exists()) f.delete() }
         }
     }

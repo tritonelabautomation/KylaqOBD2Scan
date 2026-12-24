@@ -690,6 +690,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val override = com.example.data.TripUserOverrideStore.get(getApplication(), childId)
         val extras = listOfNotNull(
             "GPS route".takeIf { only("_route.csv") },
+            "tyre data".takeIf { only(com.example.tyre.TyreTripLog.SUFFIX) },
             "raw adapter log".takeIf { only("_raw.txt") },
             "altitude per reading".takeIf { altitude },
             "your notes and trip choices".takeIf { override != com.example.data.TripUserOverride(childId) }

@@ -860,6 +860,12 @@ private fun TripOverviewView(
         )
     }
 
+    val tyres = remember(trip.id) {
+        val file = File(context.filesDir, "recordings/session_${trip.id}/${trip.id}${com.example.tyre.TyreTripLog.SUFFIX}")
+        val rows = runCatching { com.example.tyre.TyreTripLog.read(file) }.getOrDefault(emptyList())
+        com.example.tyre.TyreTripLog.summarise(rows, com.example.di.AppContainer.settingsRepository.tyrePositions.value)
+    }
+
     val gpsPoints = remember(trip.id) {
         val sessionDir = File(context.filesDir, "recordings/session_${trip.id}")
         val candidates = listOf(
@@ -989,6 +995,9 @@ private fun TripOverviewView(
                 windowRolledDown = userOverride.windowRolledDown,
                 onUpdateAcState = onUpdateAcState
             )
+        }
+        if (tyres.isNotEmpty()) {
+            item { TripTyreCard(tyres, validStartMs) }
         }
         carpoolSlot?.let { slot ->
             item { slot() }

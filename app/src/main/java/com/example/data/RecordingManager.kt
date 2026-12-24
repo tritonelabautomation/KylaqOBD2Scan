@@ -401,6 +401,12 @@ class RecordingManager(
         journal.appendRoutePoint(pt)
     }
 
+    /** Tyre readings of the running trip [tripId]. Ignored once that trip has ended. */
+    fun recordTyreRows(tripId: String, rows: List<String>) {
+        if (!_isRecording.value || _currentSessionMetadata.value?.sessionId != tripId) return
+        journal.appendTyreRows(tripId, rows)
+    }
+
     fun recordTransaction(tx: TransactionRecord) {
         if (!_isRecording.value) return
 
@@ -649,6 +655,17 @@ class RecordingManager(
         val sampleCsvFile = File(sessionDir, "${sessionId}_samples.csv")
         val jsonFile = File(sessionDir, "$sessionId.json")
 
+        // Before the trip's own files: once those exist, recovery treats the trip as saved and
+        // discards the journal.
+        val journalTyres = journal.tyreFile(sessionId)
+        val tyreFile = if (journalTyres.length() > 0) {
+            runCatching {
+                File(sessionDir, journalTyres.name).also { dest ->
+                    AtomicFiles.write(dest) { journalTyres.copyTo(it, overwrite = true) }
+                }
+            }.onFailure { android.util.Log.e("RecordingManager", "tyre file not saved for $sessionId", it) }.getOrNull()
+        } else null
+
         runCatching { CsvExporter.exportTransactionsToCsv(txCsvFile, metadataForFiles, txList) }
             .onFailure { android.util.Log.e("RecordingManager", "exportTransactionsToCsv failed for $sessionId", it) }
         runCatching { CsvExporter.exportSynchronizedSamplesToCsv(sampleCsvFile, sampleList) }
@@ -684,7 +701,7 @@ class RecordingManager(
 
         val zipFile = File(sessionDir, "${sessionId}_bundle.zip")
         runCatching {
-            val bundleFiles = listOfNotNull(txCsvFile, sampleCsvFile, jsonFile, destRawLog) + routeFiles
+            val bundleFiles = listOfNotNull(txCsvFile, sampleCsvFile, jsonFile, destRawLog, tyreFile) + routeFiles
             ZipExporter.createTripZip(zipFile, bundleFiles)
         }.onFailure { android.util.Log.e("RecordingManager", "zip bundle failed", it) }
 
@@ -2064,6 +2081,10 @@ class RecordingManager(
                 // trips are hidden below, so the merged trip must be complete first.
                 val missing = missingParts(newId, sorted.size)
                 check(missing.isEmpty()) { "not saved completely (${missing.joinToString()}). The original trips are unchanged" }
+                com.example.tyre.TyreTripLog.combine(
+                    distinctIds.map { File(recordingsDir, "session_$it/$it${SessionJournal.TYRE_SUFFIX}") },
+                    File(recordingsDir, "session_$newId/$newId${SessionJournal.TYRE_SUFFIX}")
+                )
                 tripRepository.linkMergedChildren(newId, distinctIds)
                 result
             } catch (e: Throwable) {
