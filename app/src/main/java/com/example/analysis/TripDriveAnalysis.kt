@@ -8,9 +8,13 @@ package com.example.analysis
  */
 object TripDriveAnalysis {
 
-    /** dv/dt thresholds in km/h per second. */
-    const val HARD_BRAKE_KMH_PS = -3.0
-    const val RAPID_ACCEL_KMH_PS = 2.5
+    /**
+     * dv/dt thresholds in km/h per second: -3.0 and 2.5 m/s2, the limits of the live counter in
+     * [DriveAnalytics]. They used to be -3.0 and 2.5 km/h per second, which is gentle everyday driving. It went
+     * unnoticed because speed was read only every 5.9 s and gaps above 5 s are skipped, so nothing was counted.
+     */
+    const val HARD_BRAKE_KMH_PS = -3.0 * 3.6
+    const val RAPID_ACCEL_KMH_PS = 2.5 * 3.6
 
     data class Result(
         val hardBrakingEvents: Int,
@@ -33,13 +37,16 @@ object TripDriveAnalysis {
     ): Result {
         var brakes = 0
         var accels = 0
+        // One manoeuvre that spans several readings is one event.
+        var braking = false
+        var accelerating = false
         for (i in 1 until speedPoints.size) {
             val dtSec = (speedPoints[i].first - speedPoints[i - 1].first) / 1000.0
-            if (dtSec in 0.25..5.0) {
-                val rate = (speedPoints[i].second - speedPoints[i - 1].second) / dtSec
-                if (rate <= HARD_BRAKE_KMH_PS) brakes++
-                if (rate >= RAPID_ACCEL_KMH_PS) accels++
-            }
+            val rate = if (dtSec in 0.25..5.0) (speedPoints[i].second - speedPoints[i - 1].second) / dtSec else 0.0
+            if (rate <= HARD_BRAKE_KMH_PS && !braking) brakes++
+            if (rate >= RAPID_ACCEL_KMH_PS && !accelerating) accels++
+            braking = rate <= HARD_BRAKE_KMH_PS
+            accelerating = rate >= RAPID_ACCEL_KMH_PS
         }
         val moving = speedPoints.map { it.second }.filter { it > 1.0 }
         val mean = moving.average()
