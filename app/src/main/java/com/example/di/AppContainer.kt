@@ -115,7 +115,7 @@ object AppContainer {
             )
             pidDiscoveryService = com.example.discovery.PidDiscoveryService(obdScheduler.capabilityManager)
             cloudBackupManager = com.example.backup.CloudBackupManager(appContext, settingsRepository, recordingManager)
-            tyreSensorScanner = com.example.tyre.TyreSensorScanner(appContext)
+            tyreSensorScanner = com.example.tyre.TyreSensorScanner(appContext) { it in settingsRepository.tyrePositions.value }
             tyreTripRecorder = com.example.tyre.TyreTripRecorder(tyreSensorScanner, recordingManager, settingsRepository).also { it.watch() }
             tripCheckRunner = com.example.check.TripCheckRunner(appContext, recordingManager, settingsRepository)
             fuelLogRepository = FuelLogRepository(appContext)

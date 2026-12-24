@@ -101,6 +101,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
     object CoachChat : Screen("coach_chat", "Coach Chat", Icons.Default.Chat)
     object Trips : Screen("trips", "Trip Planner", Icons.Default.Map)
     object TripsOverview : Screen("trip_overview", "Trip Overview", Icons.Default.CalendarMonth)
+    object Tyres : Screen("tyres", "Tyres", Icons.Default.DirectionsCar)
     object Settings : Screen("settings", "Settings", Icons.Default.Settings)
     object About : Screen("about", "About & Fuel Guide", Icons.Default.Info)
 }
@@ -465,7 +466,7 @@ fun MainApp(viewModel: MainViewModel) {
         )
     }
     val drawerItems = bottomNavItems + listOf(
-        Screen.DtcScanner, Screen.FuelCosts, Screen.Carpool, Screen.FuelSavings, Screen.Maintenance, Screen.Expenses, Screen.Reports,
+        Screen.Tyres, Screen.DtcScanner, Screen.FuelCosts, Screen.Carpool, Screen.FuelSavings, Screen.Maintenance, Screen.Expenses, Screen.Reports,
         Screen.CoachChat, Screen.Trips, Screen.TripsOverview, Screen.Reminders, Screen.Documents, Screen.OwnerManual, Screen.DriveBackup,
         Screen.PidScanner, Screen.CodingLab, Screen.RevTheater, Screen.Settings, Screen.About
     )
@@ -567,8 +568,13 @@ fun MainApp(viewModel: MainViewModel) {
                     onNavigateToDtc = {
                         navController.navigate(Screen.DtcScanner.route)
                     },
+                    onNavigateToTyres = { navController.navigate(Screen.Tyres.route) },
                     onOpenConnectDialog = { showConnectionDialog = true }
                 )
+            }
+
+            composable(Screen.Tyres.route) {
+                TyresScreen(onBack = { navController.popBackStack() })
             }
 
             composable(Screen.Insights.route) {

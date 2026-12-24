@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanRecord
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.location.LocationManager
 import android.net.Uri
@@ -19,6 +20,7 @@ import com.example.model.Direction
 import com.example.model.TransactionRecord
 import com.example.tyre.*
 import com.example.tyre.TyrePosition.*
+import com.example.tyre.TyreSensorScanner.Use.SCREEN
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
@@ -41,13 +43,14 @@ class TyreTripTest {
     private val repo = TripRepository(context)
     private val rawLogs = File(context.filesDir, "raw_logs")
     private val settings = SettingsRepository(context)
-    private val scanner = TyreSensorScanner(context)
+    private val scanner = TyreSensorScanner(context) { it in settings.tyrePositions.value }
     private lateinit var manager: RecordingManager
 
     @Before fun setup() {
         File(context.filesDir, "recordings").deleteRecursively()
         rawLogs.deleteRecursively(); rawLogs.mkdirs()
         runBlocking { repo.deleteAllTrips() }
+        context.getSharedPreferences("tyre_last_values", Context.MODE_PRIVATE).edit().clear().commit()
         settings.setSaveTyreData(false)
         settings.tyrePositions.value.keys.forEach { settings.setTyrePosition(it, null) }
         shadowOf(context).grantPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.ACCESS_FINE_LOCATION)
@@ -56,11 +59,13 @@ class TyreTripTest {
         manager = newManager()
     }
 
-    @After fun end() { scanner.stop(); settings.setSaveTyreData(false) }
+    @After fun end() { TyreSensorScanner.Use.entries.forEach(scanner::stop); settings.setSaveTyreData(false) }
 
     private fun newManager() = RecordingManager(context, RawLogManager(rawLogs), repo)
     private fun adapter() = context.getSystemService(BluetoothManager::class.java).adapter
     private fun listeners(): Set<ScanCallback> = shadowOf(adapter().bluetoothLeScanner).scanCallbacks
+
+    private fun scanMode() = shadowOf(adapter().bluetoothLeScanner).activeScans.single().scanSettings()!!.scanMode
 
     /** Lets main-thread work and the file writing on the IO threads finish. */
     private fun settle() = repeat(8) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(15) }
@@ -111,6 +116,7 @@ class TyreTripTest {
         hear("52c44f", 31, 22); pass(5)
         hear("52c44f", 31, 22); pass(5)
         hear("52c44f", 32, 22); pass(5)
+        settings.setTyrePosition("0a8172", REAR_RIGHT)
         hear("0a8172", 32, 21); pass(61)
         hear("52c44f", 32, 22)
         obd(3)
@@ -119,23 +125,47 @@ class TyreTripTest {
         assertFalse(scanner.state.value.running)
         val rows = TyreTripLog.read(tyreFile(id))
         assertEquals(listOf("52c44f" to 31, "52c44f" to 32, "0a8172" to 32, "52c44f" to 32), rows.map { it.sensorId to it.psi })
-        assertEquals(listOf(FRONT_RIGHT, FRONT_RIGHT, null, FRONT_RIGHT), rows.map { it.position })
+        assertEquals(listOf(FRONT_RIGHT, FRONT_RIGHT, REAR_RIGHT, FRONT_RIGHT), rows.map { it.position })
         assertEquals(6, saved.transactionCount)
         assertTrue(java.util.zip.ZipFile(saved.zipFile!!).use { it.getEntry("${id}_tyres.csv") != null })
         assertTrue(BackupContents.pick(manager.recordingsDir, rawLogs).any { it.name == "${id}_tyres.csv" })
         assertEquals("OBD file has the same columns as ever", CsvExporter.TRANSACTIONS_HEADER, saved.transactionCsvFile!!.useLines { it.first { l -> !l.startsWith("#") } })
     }
 
-    @Test fun `a listening test of the owner goes on after the trip`() = runBlocking {
+    @Test fun `the open screen and a trip share the listening`() = runBlocking {
         settings.setSaveTyreData(true)
-        scanner.start(); hear("52c44f", 30, 20); pass(5)
+        settings.setTyrePosition("52c44f", FRONT_RIGHT)
+        scanner.start(SCREEN); settle(); hear("52c44f", 30, 20); pass(5)
+        assertEquals(ScanSettings.SCAN_MODE_LOW_LATENCY, scanMode())
         TyreTripRecorder(scanner, manager, settings).watch()
         val id = manager.startRecording()!!.sessionId
         settle(); obd(2)
-        hear("52c44f", 31, 22)
+        assertEquals("least radio time during a trip", ScanSettings.SCAN_MODE_LOW_POWER, scanMode())
+        hear("52c44f", 31, 22); pass(5)
+        scanner.stop(SCREEN); settle()
+        assertTrue("closing the screen does not stop the trip's listening", scanner.state.value.running)
+        hear("52c44f", 32, 22)
+        hear("abcdef", 40, 30)
+        scanner.start(SCREEN)
         manager.stopRecording(); settle()
-        assertTrue(scanner.state.value.running)
-        assertEquals("only what was heard in the trip", listOf(31), TyreTripLog.read(tyreFile(id)).map { it.psi })
+        assertTrue("the open screen goes on", scanner.state.value.running)
+        assertEquals(1, listeners().size)
+        scanner.stop(SCREEN)
+        assertEquals(0, listeners().size)
+        assertEquals("only in the trip, and no foreign sensor", listOf(31, 32), TyreTripLog.read(tyreFile(id)).map { it.psi })
+    }
+
+    @Test fun `last values of placed sensors are there after a restart`() {
+        settings.setTyrePosition("52c44f", FRONT_RIGHT)
+        scanner.start(SCREEN); settle()
+        hear("52c44f", 31, 22); hear("abcdef", 40, 30)
+        assertEquals(setOf("52c44f", "abcdef"), scanner.state.value.sensors.keys)
+        val before = scanner.state.value.sensors.getValue("52c44f")
+        val again = TyreSensorScanner(context) { true }.state.value
+        assertFalse(again.running)
+        assertEquals(mapOf("52c44f" to before.copy(upMs = null)), again.sensors)
+        assertEquals(emptyMap<String, Any>(), TyreSensorScanner.decodeLast("x;1,2,3;a,b,c,d"))
+        assertEquals(listOf("5 s ago", "2 min ago", "3 h ago", "2 days ago"), listOf(5L, 150, 3 * 3600, 49 * 3600).map { com.example.ui.screens.ageText(it * 1000) })
     }
 
     @Test fun `listening starts later when location was off`() = runBlocking {
@@ -147,9 +177,8 @@ class TyreTripTest {
         assertFalse(scanner.state.value.running)
         location.setLocationEnabled(true); pass(61)
         assertTrue(scanner.state.value.running)
-        scanner.stop(); pass(130)
-        assertFalse("Stop by hand is respected", scanner.state.value.running)
         obd(1); manager.stopRecording(); settle()
+        assertFalse(scanner.state.value.running)
     }
 
     @Test fun `a killed trip keeps its tyre data, resumed or recovered`() = runBlocking {

@@ -50,6 +50,7 @@ fun DashboardScreen(
     onOpenDrawer: () -> Unit = {},
     onNavigateToPidScanner: () -> Unit = {},
     onNavigateToDtc: () -> Unit = {},
+    onNavigateToTyres: () -> Unit = {},
     onOpenConnectDialog: () -> Unit
 ) {
     val connectionState by viewModel.connectionState.collectAsState()
@@ -196,6 +197,15 @@ fun DashboardScreen(
             onRawMonitorClick = onNavigateToRawMonitor,
             onPidScannerClick = onNavigateToPidScanner,
             onDtcClick = onNavigateToDtc
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        QuickActionCard(
+            title = "Tyres",
+            subtitle = "Pressure & temperature of each tyre",
+            icon = Icons.Default.DirectionsCar,
+            accentColor = NeonEmerald,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = onNavigateToTyres
         )
 
         Spacer(modifier = Modifier.height(14.dp))

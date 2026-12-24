@@ -27,40 +27,59 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Listens for tyre sensors: while the owner tests it, or during a trip when [TyreTripRecorder] saves them.
+ * Listens for tyre sensors while the Tyres screen is open, or during a trip when [TyreTripRecorder] saves them.
+ * It only listens: nothing is paired or sent, other apps still hear the sensors.
  *
- * The OBD adapter shares the phone's Bluetooth radio, so this uses the mode with the least radio time and
- * is off unless the owner switched one of these on. It only listens: nothing is paired or sent, other apps still hear the sensors.
+ * @param hasPlace true for the owner's own sensors. Only their last values are kept when the app is closed.
  */
-class TyreSensorScanner(private val context: Context) {
-    data class Sensor(val reading: TyreReading, val rssi: Int, val count: Int, val firstMs: Long, val lastMs: Long)
+class TyreSensorScanner(private val context: Context, private val hasPlace: (String) -> Boolean) {
+    enum class Use { TRIP, SCREEN }
+
+    /** @param upMs time since boot, null when the value is from before this app start. */
+    data class Sensor(val reading: TyreReading, val heardAtMs: Long, val upMs: Long?)
     data class State(val running: Boolean = false, val sensors: Map<String, Sensor> = emptyMap(), val problem: String? = null)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val prefs = context.getSharedPreferences("tyre_last_values", Context.MODE_PRIVATE)
+    private val uses = mutableSetOf<Use>()
     private var job: Job? = null
-    private val _state = MutableStateFlow(State())
+    private var mode = 0
+    private val _state = MutableStateFlow(State(sensors = decodeLast(prefs.getString("values", null))))
     val state: StateFlow<State> = _state.asStateFlow()
 
     private val callback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val r = TyreReading.decode(result.scanRecord?.getManufacturerSpecificData(TyreReading.COMPANY_ID)) ?: return
-            val now = SystemClock.elapsedRealtime()
-            _state.update { s ->
-                val old = s.sensors[r.sensorId]
-                s.copy(sensors = s.sensors + (r.sensorId to Sensor(r, result.rssi, (old?.count ?: 0) + 1, old?.firstMs ?: now, now)))
-            }
+            val heard = Sensor(r, System.currentTimeMillis(), SystemClock.elapsedRealtime())
+            _state.update { it.copy(sensors = it.sensors + (r.sensorId to heard)) }
+            if (hasPlace(r.sensorId)) prefs.edit().putString("values", encodeLast(_state.value.sensors.filterKeys(hasPlace))).apply()
         }
 
         override fun onScanFailed(errorCode: Int) {
-            stop()
+            halt()
             _state.update { it.copy(problem = "Android could not listen (error $errorCode). Switch Bluetooth off and on.") }
         }
     }
 
-    fun start() {
-        if (job != null) return
+    /** Also tries again after a problem. */
+    fun start(use: Use) {
+        uses += use
+        listenAsNeeded()
+    }
+
+    fun stop(use: Use) {
+        if (!uses.remove(use)) return
+        if (uses.isEmpty()) halt() else listenAsNeeded()
+    }
+
+    private fun listenAsNeeded() {
+        // The OBD adapter shares the radio, so a trip gets the mode with the least radio time.
+        val wanted = if (Use.TRIP in uses) ScanSettings.SCAN_MODE_LOW_POWER else ScanSettings.SCAN_MODE_LOW_LATENCY
+        if (job != null && wanted == mode) return
+        halt()
+        mode = wanted
         val problem = missing()
-        _state.value = State(running = problem == null, problem = problem)
+        _state.update { it.copy(running = problem == null, problem = problem) }
         if (problem != null) return
         job = scope.launch {
             // Android quietly slows down a scan that runs for long, so it is started afresh now and then.
@@ -72,7 +91,7 @@ class TyreSensorScanner(private val context: Context) {
         }
     }
 
-    fun stop() {
+    private fun halt() {
         job?.cancel()
         job = null
         stopListening()
@@ -85,7 +104,7 @@ class TyreSensorScanner(private val context: Context) {
     private fun listen(): Boolean = try {
         val scanner: BluetoothLeScanner = checkNotNull(adapter()?.bluetoothLeScanner) { "Bluetooth is off" }
         val filter = ScanFilter.Builder().setManufacturerData(TyreReading.COMPANY_ID, TyreReading.PREFIX).build()
-        scanner.startScan(listOf(filter), ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER).build(), callback)
+        scanner.startScan(listOf(filter), ScanSettings.Builder().setScanMode(mode).build(), callback)
         true
     } catch (e: Exception) { // SecurityException, or Bluetooth switched off in between
         job = null
@@ -110,5 +129,16 @@ class TyreSensorScanner(private val context: Context) {
         }
     }
 
-    private companion object { const val RESTART_MS = 20 * 60_000L }
+    companion object {
+        private const val RESTART_MS = 20 * 60_000L
+
+        fun encodeLast(sensors: Map<String, Sensor>): String =
+            sensors.values.joinToString(";") { "${it.reading.sensorId},${it.reading.psi},${it.reading.celsius ?: ""},${it.heardAtMs}" }
+
+        fun decodeLast(text: String?): Map<String, Sensor> = text.orEmpty().split(';').mapNotNull { part ->
+            val c = part.split(',').takeIf { it.size == 4 } ?: return@mapNotNull null
+            val reading = TyreReading(c[0], c[1].toIntOrNull() ?: return@mapNotNull null, c[2].toIntOrNull())
+            c[0] to Sensor(reading, c[3].toLongOrNull() ?: return@mapNotNull null, upMs = null)
+        }.toMap()
+    }
 }

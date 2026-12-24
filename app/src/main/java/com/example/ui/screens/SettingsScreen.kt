@@ -907,7 +907,6 @@ fun SettingsScreen(
             }
 
             com.example.ui.components.TripCheckCard()
-            com.example.ui.components.TyreSensorCard()
 
             // ── Fuelio import (owner 2026-09-16) ──────────────────────────────────────
             Card(

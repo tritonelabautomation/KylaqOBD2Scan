@@ -38,31 +38,31 @@ class TyreTripRecorder(
     private suspend fun record(tripId: String) {
         val tripFrom = SystemClock.elapsedRealtime()
         val filter = TyreRowFilter()
-        var startedHere = false
         try {
             coroutineScope {
                 launch {
-                    if (!scanner.state.value.running) { startedHere = true; scanner.start() }
-                    while (true) {
+                    while (true) { // for example location was off when the trip began
                         delay(RETRY_MS)
-                        // For example location was off. Not when the owner pressed Stop: that leaves no problem text.
-                        val s = scanner.state.value
-                        if (!s.running && s.problem != null) { startedHere = true; scanner.start() }
+                        if (!scanner.state.value.running) scanner.start(TyreSensorScanner.Use.TRIP)
                     }
                 }
+                scanner.start(TyreSensorScanner.Use.TRIP)
                 scanner.state.collect { state ->
-                    val due = state.sensors.values.filter { it.lastMs >= tripFrom && filter.isDue(it.reading, it.lastMs) }
-                    if (due.isEmpty()) return@collect
-                    val clock = System.currentTimeMillis() - SystemClock.elapsedRealtime()
                     val places = settings.tyrePositions.value
+                    // Without a place it may be the sensor of another car in traffic.
+                    val due = state.sensors.values.filter { s ->
+                        val up = s.upMs
+                        up != null && up >= tripFrom && s.reading.sensorId in places && filter.isDue(s.reading, up)
+                    }
+                    if (due.isEmpty()) return@collect
                     val lines = due.map {
-                        TyreTripLog.toCsv(TyreTripLog.Row(clock + it.lastMs, it.reading.sensorId, places[it.reading.sensorId], it.reading.psi, it.reading.celsius))
+                        TyreTripLog.toCsv(TyreTripLog.Row(it.heardAtMs, it.reading.sensorId, places[it.reading.sensorId], it.reading.psi, it.reading.celsius))
                     }
                     withContext(Dispatchers.IO) { recordings.recordTyreRows(tripId, lines) }
                 }
             }
         } finally {
-            if (startedHere) scanner.stop() // a test the owner started before the trip goes on
+            scanner.stop(TyreSensorScanner.Use.TRIP)
         }
     }
 
