@@ -116,6 +116,16 @@
             android:foregroundServiceType="connectedDevice|location" />
 
         <service
+            android:name=".auto.media.KylaqMediaService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name=".auto.ObdCarAppService"
             android:icon="@mipmap/ic_launcher"
             android:label="@string/app_name"
