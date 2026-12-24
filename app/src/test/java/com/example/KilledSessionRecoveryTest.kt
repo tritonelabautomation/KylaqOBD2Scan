@@ -455,7 +455,15 @@ class KilledSessionRecoveryTest {
 
         // Simulate a trip stuck in RECORDING state in Room
         val repo = TripRepository(context)
-        val tripBefore = repo.getTripById(meta.sessionId)
+        // startRecording() inserts the row in the background: wait for it instead of racing it.
+        val tripBefore = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+            var row = repo.getTripById(meta.sessionId)
+            while (row == null) {
+                kotlinx.coroutines.delay(20)
+                row = repo.getTripById(meta.sessionId)
+            }
+            row
+        }
         assertNotNull(tripBefore)
         assertEquals("RECORDING", tripBefore!!.status)
 
