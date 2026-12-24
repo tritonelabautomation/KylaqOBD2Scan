@@ -56,4 +56,37 @@ class MergedLegVerifierTest {
         assertFalse(MergedLegVerifier.verify(ok, File(tmp.root, "none")).allReadingsInMerged)
         assertFalse(MergedLegVerifier.verify(ok, ok).allReadingsInMerged)
     }
+
+    /** The answer of [row] as the raw log rebuild writes it: other time, payload without its header. */
+    private fun rebuilt(sec: Int, shiftMs: Int, value: String = "970.000") =
+        "r,2026-10-12T15:49:%02d.%03d+05:30,0,RX,7E8,010C,410C0F28,01,0C,Name,0F28,$value,rpm,OK,".format(sec, 967 + shiftMs)
+
+    @Test fun aTripRebuiltFromTheRawLogIsFoundDespiteAFewMilliseconds() {
+        val merged = file("m", row("m", 1), row("m", 2), row("m", 3))
+        val r = MergedLegVerifier.verify(file("a", rebuilt(1, -20), rebuilt(2, 14), row("a", 3)), merged)
+        assertTrue("$r", r.allReadingsInMerged)
+        assertEquals(2, r.closeInTime)
+    }
+
+    @Test fun theToleranceIsSmallAndNeverHidesAnotherValueOrARepeat() {
+        val merged = file("m", row("m", 1))
+        assertEquals(1, MergedLegVerifier.verify(file("far", rebuilt(1, -51)), merged).missing)
+        assertEquals(1, MergedLegVerifier.verify(file("value", rebuilt(1, -20, "971.000")), merged).missing)
+        val twice = MergedLegVerifier.verify(file("twice", rebuilt(1, -20), rebuilt(1, -10)), merged)
+        assertEquals(1, twice.missing)
+        assertTrue(twice.firstMissing!!.contains("15:49:01"))
+        // The exact copy uses the only row; the shifted one stays missing.
+        assertEquals(1, MergedLegVerifier.verify(file("both", rebuilt(1, -20), row("a", 1)), merged).missing)
+    }
+
+    @Test fun overlappingTripsAreNoticedBeforeMerging() {
+        fun overlap(t: List<Pair<Long, Long>>) = com.example.ui.screens.tripsOverlapInTime(t)
+        assertTrue(overlap(listOf(100L to 900L, 100L to 300L)))
+        assertTrue(overlap(listOf(500L to 600L, 100L to 900L, 1000L to 1100L)))
+        assertFalse(overlap(listOf(900L to 1200L, 100L to 900L)))
+    }
+
+    @Test fun theCheckTextIsReadable() {
+        assertEquals("Comparing every reading\u2026", com.example.ui.screens.mergedLegCheckText(null))
+    }
 }

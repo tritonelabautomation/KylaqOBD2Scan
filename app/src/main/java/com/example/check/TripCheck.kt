@@ -28,6 +28,8 @@ object TripCheck {
     private const val MAX_TYPICAL_INTERVAL_S = 8.0
     private const val MAX_END_DIFFERENCE_S = 60L
     private const val LONG_GAP_S = 60L
+    /** No value is read again this soon; a raw-log copy of a reading differs by less. */
+    private const val REPEAT_MS = 50L
 
     private val WATCHED = linkedMapOf(
         "0D" to "speed", "0C" to "rpm", "9D" to "fuel rate", "42" to "voltage", "0B" to "boost pressure",
@@ -45,6 +47,8 @@ object TripCheck {
         var rows = 0
         var damaged = 0
         var backwards = 0
+        var repeated = 0
+        val lastSame = HashMap<String, Long>()
         var first = 0L
         var last = 0L
         var lastAnswer = 0L
@@ -70,7 +74,11 @@ object TripCheck {
                 if (t < last) backwards++
                 last = maxOf(last, t)
                 val value = p[11].toDoubleOrNull()
-                if (p[3] != "RX" || value == null) continue
+                if (p[3] != "RX" || p[11].isBlank()) continue
+                // The same answer of the same computer again at once: the reading is stored twice.
+                val same = lastSame.put(p[4] + p[6], t)
+                if (same != null && t - same <= REPEAT_MS) { repeated++; continue }
+                if (value == null) continue
                 if (lastAnswer > 0 && t - lastAnswer > 15_000) gaps++
                 if (lastAnswer > 0) longestGap = maxOf(longestGap, t - lastAnswer)
                 lastAnswer = t
@@ -88,6 +96,7 @@ object TripCheck {
         facts += "$rows rows, ${(last - first) / 60_000} min"
         if (rows == 0) problems += "transactions file has no readings"
         if (damaged > 0) problems += "$damaged damaged rows"
+        if (repeated > 0) problems += "$repeated readings are in the trip twice"
         if (backwards > 0) problems += "$backwards rows are out of time order"
 
         val samples = File(tripDir, "${tripId}_samples.csv")

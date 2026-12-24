@@ -76,6 +76,21 @@ class TripCheckTest {
     }
 
     @Test
+    fun `readings stored twice in the file are found, also a few ms apart`() {
+        for (shift in listOf(0, 20)) {
+            val dir = trip()
+            val tx = File(dir, "${id}_transactions.csv")
+            val lines = tx.readLines()
+            tx.writeText(lines.flatMapIndexed { i, l ->
+                if (i in 1..300) listOf(l, l.replaceFirst(".000+", ".%03d+".format(shift))) else listOf(l)
+            }.joinToString("\n", postfix = "\n").let { t ->
+                (listOf(lines[0]) + t.lines().drop(1).filter { it.isNotBlank() }.sortedBy { it.split(",")[1] }).joinToString("\n", postfix = "\n")
+            })
+            assertEquals(listOf("300 readings are in the trip twice"), problems(dir))
+        }
+    }
+
+    @Test
     fun `slow logging and dropouts are found`() {
         assertTrue(problems(trip(every = 12)).any { "speed is logged only every 12.0 s" == it })
         assertEquals(listOf("no data for 5 min"), problems(trip(without = 301..599)))

@@ -128,7 +128,7 @@ class TripCheckRunner(
 
     companion object {
         /** Raise when the checks change, so that every trip is checked again. */
-        private const val VERSION = 1
+        private const val VERSION = 2
 
         fun buildReport(results: List<TripCheck.Result>): String? {
             if (results.isEmpty()) return null

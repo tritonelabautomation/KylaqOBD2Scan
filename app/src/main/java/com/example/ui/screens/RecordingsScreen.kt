@@ -143,6 +143,7 @@ fun RecordingsScreen(
     var showRetainedOriginals by remember { mutableStateOf(false) }
     var auditStatus by remember { mutableStateOf("Checking all recorded trips…") }
     var archiveCandidate by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var confirmOverlapMerge by remember { mutableStateOf(false) }
     var restoreCandidate by remember { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(savedRecordings, tripRows) {
         audit = emptyMap()
@@ -287,7 +288,10 @@ fun RecordingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = { viewModel.mergeRecordings(selectedIds.toList()) },
+                    onClick = {
+                        val times = tripRows.filter { it.id in selectedIds }.map { it.startTimestamp to (it.endTimestamp ?: it.startTimestamp) }
+                        if (tripsOverlapInTime(times)) confirmOverlapMerge = true else viewModel.mergeRecordings(selectedIds.toList())
+                    },
                     enabled = selectedIds.size >= 2 && !isMerging,
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = NeonEmerald)
@@ -1176,6 +1180,19 @@ fun RecordingsScreen(
         )
     }
 
+    if (confirmOverlapMerge) {
+        AlertDialog(
+            onDismissRequest = { confirmOverlapMerge = false },
+            title = { Text("These trips overlap in time") },
+            text = { Text("They look like the same drive saved twice. The merged trip would hold the same readings twice. Keep the longer trip instead, unless you are sure.") },
+            confirmButton = { TextButton(onClick = {
+                confirmOverlapMerge = false
+                viewModel.mergeRecordings(selectedIds.toList())
+            }) { Text("Merge anyway") } },
+            dismissButton = { TextButton(onClick = { confirmOverlapMerge = false }) { Text("Do not merge") } }
+        )
+    }
+
     archiveCandidate?.let { (child, parent) ->
         AlertDialog(
             onDismissRequest = { archiveCandidate = null },
@@ -1814,12 +1831,19 @@ private fun TrendRow(label: String, values: List<Double>, fmt: String, color: Co
     }
 }
 
+/** True when a trip starts before an earlier one has ended (start to end, epoch ms). */
+internal fun tripsOverlapInTime(times: List<Pair<Long, Long>>): Boolean {
+    var end = Long.MIN_VALUE
+    return times.sortedBy { it.first }.any { (s, e) -> (s < end).also { end = maxOf(end, e) } }
+}
+
 internal fun mergedLegCheckText(r: com.example.data.MergedLegVerifier.Result?): String = when {
-    r == null -> "Comparing every readingâ€¦"
+    r == null -> "Comparing every reading…"
     r.error != null -> "Not checked: ${r.error}. Keep this trip."
     r.readings == 0 -> "This trip has no readings to compare. Keep it."
     !r.allReadingsInMerged -> "KEEP THIS TRIP: ${r.missing} of ${r.readings} readings are missing in the merged trip" +
         (r.firstMissing?.let { " (first at $it)" } ?: "") + (if (r.unreadable > 0) ", ${r.unreadable} damaged rows" else "") + "."
-    else -> "All ${r.readings} readings are in the merged trip." +
+    else -> "All ${r.readings} readings are in the merged trip" +
+        (if (r.closeInTime > 0) " (${r.closeInTime} with a time up to ${com.example.data.MergedLegVerifier.TOLERANCE_MS} ms different)" else "") + "." +
         if (r.onlyInLeg.isEmpty()) " Nothing else would be lost." else " Deleting still loses: ${r.onlyInLeg.joinToString()}. Archive keeps them."
 }
