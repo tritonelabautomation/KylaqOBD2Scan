@@ -291,7 +291,7 @@ object CsvExporter {
     }
 
     /** RFC-4180-ish split: commas inside quotes stay inside their cell. */
-    private fun splitCsvLine(line: String): List<String> {
+    internal fun splitCsvLine(line: String): List<String> {
         val tokens = mutableListOf<String>()
         val sb = StringBuilder()
         var inQuotes = false

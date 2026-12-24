@@ -696,6 +696,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         HistoryAuditResult(com.example.analysis.TripHistoryAudit.audit(rows), rows.associateBy { it.id }, missing, unreadable)
     }
 
+    /** Compares a separate trip with its merged trip, reading by reading. Changes nothing. */
+    suspend fun checkMergedLeg(parentId: String, childId: String): com.example.data.MergedLegVerifier.Result = withContext(Dispatchers.IO) {
+        fun dir(id: String) = File(recordingManager.recordingsDir, "session_$id")
+        fun only(suffix: String) = File(dir(childId), "$childId$suffix").length() > 0 && !(File(dir(parentId), "$parentId$suffix").length() > 0)
+        val altitude = File(dir(childId), "${childId}_samples.csv").let { f ->
+            f.isFile && runCatching { f.useLines { l -> l.drop(1).any { it.substringAfterLast(',').isNotBlank() } } }.getOrDefault(true)
+        }
+        val override = com.example.data.TripUserOverrideStore.get(getApplication(), childId)
+        val extras = listOfNotNull(
+            "GPS route".takeIf { only("_route.csv") },
+            "raw adapter log".takeIf { only("_raw.txt") },
+            "altitude per reading".takeIf { altitude },
+            "your notes and trip choices".takeIf { override != com.example.data.TripUserOverride(childId) }
+        )
+        com.example.data.MergedLegVerifier.verify(
+            File(dir(childId), "${childId}_transactions.csv"), File(dir(parentId), "${parentId}_transactions.csv"), extras
+        )
+    }
+
     suspend fun archiveMergedLeg(parentId: String, childId: String) {
         recordingManager.tripRepository.archivePossibleMergedLeg(parentId, childId)
     }

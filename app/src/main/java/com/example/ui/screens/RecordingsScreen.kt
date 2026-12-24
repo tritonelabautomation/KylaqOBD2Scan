@@ -77,6 +77,8 @@ fun RecordingsScreen(
 
     var renamingRecording by remember { mutableStateOf<SavedRecording?>(null) }
     var deletingRecording by remember { mutableStateOf<SavedRecording?>(null) }
+    // Result per separate trip of the possible-duplicates list; null value = check running.
+    var legChecks by remember(savedRecordings) { mutableStateOf(mapOf<String, com.example.data.MergedLegVerifier.Result?>()) }
     var storageStats by remember { mutableStateOf<StorageStats?>(null) }
     var showStorageDialog by remember { mutableStateOf(false) }
 
@@ -527,7 +529,25 @@ fun RecordingsScreen(
                                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 TextButton(onClick = { onNavigateToTripDetail(candidate.key) }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Open", fontSize = 12.sp) }
                                                 TextButton(onClick = { archiveCandidate = candidate.key to group.key }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Archive", fontSize = 12.sp) }
-                                                TextButton(onClick = { deletingRecording = leg }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Delete", color = WarningRed, fontSize = 12.sp) }
+                                                TextButton(
+                                                    enabled = !(candidate.key in legChecks && legChecks[candidate.key] == null),
+                                                    onClick = {
+                                                        legChecks = legChecks + (candidate.key to null)
+                                                        coroutineScope.launch {
+                                                            val result = viewModel.checkMergedLeg(group.key, candidate.key)
+                                                            legChecks = legChecks + (candidate.key to result)
+                                                        }
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                                ) { Text("Check data", fontSize = 12.sp) }
+                                                // Only after every reading was found in the merged trip.
+                                                if (legChecks[candidate.key]?.allReadingsInMerged == true) {
+                                                    TextButton(onClick = { deletingRecording = leg }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Delete", color = WarningRed, fontSize = 12.sp) }
+                                                }
+                                            }
+                                            if (candidate.key in legChecks) {
+                                                val check = legChecks[candidate.key]
+                                                Text(mergedLegCheckText(check), color = if (check?.allReadingsInMerged == true) NeonEmerald else if (check == null) TextSecondaryDark else WarningRed, fontSize = 11.sp)
                                             }
                                         }
                                     }
@@ -1792,4 +1812,14 @@ private fun TrendRow(label: String, values: List<Double>, fmt: String, color: Co
             color
         )
     }
+}
+
+internal fun mergedLegCheckText(r: com.example.data.MergedLegVerifier.Result?): String = when {
+    r == null -> "Comparing every readingâ€¦"
+    r.error != null -> "Not checked: ${r.error}. Keep this trip."
+    r.readings == 0 -> "This trip has no readings to compare. Keep it."
+    !r.allReadingsInMerged -> "KEEP THIS TRIP: ${r.missing} of ${r.readings} readings are missing in the merged trip" +
+        (r.firstMissing?.let { " (first at $it)" } ?: "") + (if (r.unreadable > 0) ", ${r.unreadable} damaged rows" else "") + "."
+    else -> "All ${r.readings} readings are in the merged trip." +
+        if (r.onlyInLeg.isEmpty()) " Nothing else would be lost." else " Deleting still loses: ${r.onlyInLeg.joinToString()}. Archive keeps them."
 }
