@@ -139,8 +139,11 @@ object CsvExporter {
      * [TransactionRecord]s. Rows that are short, blank or corrupt are skipped, never fatal: a
      * journal cut off mid-write by a process kill has a truncated LAST line by definition, and
      * losing that one row must not cost the rest of the drive.
+     *
+     * @param mustBeComplete throw when the file cannot be read to its end (also for lack of memory)
+     *   instead of returning the part that was read.
      */
-    fun readTransactionsFromCsv(file: File): List<TransactionRecord> {
+    fun readTransactionsFromCsv(file: File, mustBeComplete: Boolean = false): List<TransactionRecord> {
         val out = mutableListOf<TransactionRecord>()
         if (!file.exists()) return out
         runCatching {
@@ -186,7 +189,7 @@ object CsvExporter {
                     )
                 }
             }
-        }
+        }.onFailure { if (mustBeComplete) throw it }
         return out
     }
 

@@ -24,6 +24,8 @@ object TripCheck {
         val facts: List<String>
     )
 
+    const val DOUBLED = "readings are doubled in the database"
+
     /** Every value was read about every 5.9 s in 1.0.965; the owner's model needs at least that. */
     private const val MAX_TYPICAL_INTERVAL_S = 8.0
     private const val MAX_END_DIFFERENCE_S = 60L
@@ -49,6 +51,8 @@ object TripCheck {
         var backwards = 0
         var repeated = 0
         val lastSame = HashMap<String, Long>()
+        val jumps = mutableListOf<String>()
+        var before = 0L
         var first = 0L
         var last = 0L
         var lastAnswer = 0L
@@ -72,12 +76,14 @@ object TripCheck {
                 if (p.size < 15 || t == null) { damaged++; continue }
                 if (first == 0L) first = t
                 if (t < last) backwards++
+                if (before - t > 1000) jumps += "back ${minutes((before - t) / 1000)} at minute ${(before - first) / 60_000}"
+                before = t
                 last = maxOf(last, t)
                 val value = p[11].toDoubleOrNull()
                 if (p[3] != "RX" || p[11].isBlank()) continue
                 // The same answer of the same computer again at once: the reading is stored twice.
                 val same = lastSame.put(p[4] + p[6], t)
-                if (same != null && t - same <= REPEAT_MS) { repeated++; continue }
+                if (same != null && abs(t - same) <= REPEAT_MS) { repeated++; continue }
                 if (value == null) continue
                 if (lastAnswer > 0 && t - lastAnswer > 15_000) gaps++
                 if (lastAnswer > 0) longestGap = maxOf(longestGap, t - lastAnswer)
@@ -98,6 +104,9 @@ object TripCheck {
         if (damaged > 0) problems += "$damaged damaged rows"
         if (repeated > 0) problems += "$repeated readings are in the trip twice"
         if (backwards > 0) problems += "$backwards rows are out of time order"
+        if (jumps.isNotEmpty()) facts += "time jumps ${jumps.size} times: " + jumps.take(5).joinToString()
+        // Breaks, distance and fuel are added up in file order, so they mean nothing after a jump.
+        val ordered = jumps.isEmpty()
 
         val samples = File(tripDir, "${tripId}_samples.csv")
         if (!samples.isFile || samples.length() == 0L) {
@@ -121,11 +130,11 @@ object TripCheck {
         when {
             storedReadings == null || rows == 0 -> Unit
             storedReadings == 0 -> problems += "no readings in the database"
-            storedReadings > rows * 1.5 -> problems += "readings are doubled in the database ($storedReadings for $rows rows)"
+            storedReadings > rows * 1.5 -> problems += "$DOUBLED ($storedReadings for $rows rows)"
         }
 
-        if (gaps > 0) facts += "$gaps gaps over 15 s, longest ${minutes(longestGap / 1000)}"
-        if (longestGap / 1000 > LONG_GAP_S) problems += "no data for ${minutes(longestGap / 1000)}"
+        if (ordered && gaps > 0) facts += "$gaps gaps over 15 s, longest ${minutes(longestGap / 1000)}"
+        if (ordered && longestGap / 1000 > LONG_GAP_S) problems += "no data for ${minutes(longestGap / 1000)}"
 
         val typical = times.filterValues { it.size >= 20 }.mapValues { (_, t) ->
             t.zipWithNext { a, b -> b - a }.sorted().let { it[it.size / 2] } / 1000.0
@@ -139,7 +148,7 @@ object TripCheck {
 
         val odoKm = odoFirst?.let { a -> odoLast?.let { b -> b - a } }
         val litres = fuelG / com.example.engine.PowertrainModel.FUEL_DENSITY_G_PER_L
-        if (odoKm != null && odoKm > 5.0) {
+        if (ordered && odoKm != null && odoKm > 5.0) {
             if (speedKm > 0 && longestGap / 1000 <= LONG_GAP_S && abs(speedKm - odoKm) > odoKm * 0.1) {
                 problems += "distance from speed and odometer differ by ${(abs(speedKm - odoKm) / odoKm * 100).toInt()} %"
             }

@@ -31,6 +31,8 @@ fun TripCheckCard() {
     val context = LocalContext.current
     var report by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var confirmRemove by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
 
     Card(
         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -64,6 +66,11 @@ fun TripCheckCard() {
                     enabled = !state.running && state.unsent > 0, modifier = Modifier.weight(1f)
                 ) { Text("Read and send") }
             }
+            if (state.doubled.isNotEmpty()) {
+                OutlinedButton(onClick = { confirmRemove = true }, enabled = !state.running && !removing, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (removing) "Removing\u2026" else "Remove doubled rows (${state.doubled.size} trips)")
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Send new problems automatically to GitHub Issues (public)",
@@ -72,6 +79,20 @@ fun TripCheckCard() {
                 Switch(checked = autoSend, onCheckedChange = { settings.setTripCheckAutoSend(it) })
             }
         }
+    }
+
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Remove doubled rows?") },
+            text = { Text("${state.doubled.size} trips hold the same readings more than once in the app's database. One copy of every reading is kept, with its altitude. Trip files and notes are not changed.") },
+            confirmButton = { TextButton(onClick = {
+                confirmRemove = false
+                removing = true
+                scope.launch { try { message = runner.removeDoubledRows() } finally { removing = false } }
+            }) { Text("REMOVE COPIES") } },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("CANCEL") } }
+        )
     }
 
     report?.let { text ->

@@ -102,6 +102,17 @@ interface TelemetrySampleDao {
     @Query("SELECT COUNT(*) FROM telemetry_samples WHERE tripId = :tripId")
     suspend fun countSamplesForTrip(tripId: String): Int
 
+    /**
+     * Keeps one row of every reading of a trip: the oldest, but one with an altitude if there is any.
+     * Copies have the same time stamp, PID, ECU and bytes; the decoded value may be rounded differently.
+     */
+    @Query(
+        "DELETE FROM telemetry_samples WHERE tripId = :tripId AND id NOT IN (" +
+            "SELECT MIN((altitudeM IS NULL) * 1000000000000 + id) % 1000000000000 FROM telemetry_samples " +
+            "WHERE tripId = :tripId GROUP BY timestampUtc, pid, ecuCanId, rawHex)"
+    )
+    suspend fun deleteRepeatedSamples(tripId: String): Int
+
     @Query("DELETE FROM telemetry_samples WHERE tripId = :tripId")
     suspend fun deleteSamplesForTrip(tripId: String)
 

@@ -1184,7 +1184,7 @@ fun RecordingsScreen(
         AlertDialog(
             onDismissRequest = { confirmOverlapMerge = false },
             title = { Text("These trips overlap in time") },
-            text = { Text("They look like the same drive saved twice. The merged trip would hold the same readings twice. Keep the longer trip instead, unless you are sure.") },
+            text = { Text("They look like the same drive saved twice. Readings that both trips hold are kept once. If the longer trip already covers the whole drive, you do not need to merge.") },
             confirmButton = { TextButton(onClick = {
                 confirmOverlapMerge = false
                 viewModel.mergeRecordings(selectedIds.toList())

@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.BuildConfig
 import com.example.crash.GithubCrashUploader
 import com.example.data.RecordingManager
+import com.example.data.SessionJsonReader
 import com.example.data.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,7 @@ class TripCheckRunner(
     private val settings: SettingsRepository
 ) {
     data class State(val running: Boolean = false, val results: List<TripCheck.Result> = emptyList(), val unsent: Int = 0) {
+        val doubled: List<String> get() = results.filter { r -> r.problems.any { it.startsWith(TripCheck.DOUBLED) } }.map { it.tripId }
         val withProblems: List<TripCheck.Result> get() = results.filter { it.problems.isNotEmpty() }
     }
 
@@ -81,6 +83,28 @@ class TripCheckRunner(
         }
     }
 
+    /** Removes copies of readings from the database, trip files stay as they are. Returns the outcome in words. */
+    suspend fun removeDoubledRows(): String {
+        val lines = oneAtATime.withLock {
+            var removed = 0
+            var trips = 0
+            val failed = mutableListOf<String>()
+            for (id in _state.value.doubled) {
+                if (recordings.isRecording.value) { failed += "stopped, a drive is being recorded"; break }
+                val rows = SessionJsonReader.countTransactionRows(File(recordings.recordingsDir, "session_$id/${id}_transactions.csv"))
+                try {
+                    removed += recordings.tripRepository.removeRepeatedSamples(id, rows)
+                    trips++
+                } catch (e: IllegalStateException) {
+                    failed += "$id unchanged: ${e.message}"
+                }
+            }
+            listOf("$removed doubled rows removed from $trips trips.") + failed
+        }
+        checkTrips()
+        return lines.joinToString("\n")
+    }
+
     /** The exact text that [send] uploads, or null when there is nothing new. */
     fun report(): String? = buildReport(load().values.filter { it.isUnsent }.map { it.result })
 
@@ -128,7 +152,7 @@ class TripCheckRunner(
 
     companion object {
         /** Raise when the checks change, so that every trip is checked again. */
-        private const val VERSION = 2
+        private const val VERSION = 3
 
         fun buildReport(results: List<TripCheck.Result>): String? {
             if (results.isEmpty()) return null

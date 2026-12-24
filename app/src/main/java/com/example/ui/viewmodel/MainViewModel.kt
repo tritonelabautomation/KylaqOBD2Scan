@@ -3011,6 +3011,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Merge failed — no transactions found in selected trips."
                 }
                 if (saved != null) triggerImmediateBackup()
+            } catch (e: OutOfMemoryError) {
+                _mergeNotice.value = "Merge failed: not enough memory. The original trips are unchanged."
             } catch (e: Exception) {
                 _mergeNotice.value = "Merge failed: ${e.message ?: e.javaClass.simpleName}"
             } finally {

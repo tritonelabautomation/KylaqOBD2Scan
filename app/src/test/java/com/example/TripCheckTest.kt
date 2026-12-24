@@ -113,4 +113,17 @@ class TripCheckTest {
         assertTrue("may not create issues" in refusal(403)!!)
         for (code in listOf(302, 404, 410, 422, 500)) assertTrue("$code" in refusal(code)!!)
     }
+
+    @Test
+    fun `blocks in the wrong order are reported but not as repeated readings, gaps or distance`() {
+        val dir = trip()
+        val tx = File(dir, "${id}_transactions.csv")
+        val l = tx.readLines()
+        val half = 1 + (l.size - 1) / 6 * 3
+        tx.writeText((listOf(l[0]) + l.subList(half, l.size) + l.subList(1, half)).joinToString("\n", postfix = "\n"))
+        val r = TripCheck.check(dir, id, null)
+        assertEquals(r.problems.toString(), 1, r.problems.size)
+        assertTrue("out of time order" in r.problems[0])
+        assertTrue(r.facts.toString(), r.facts.any { it.startsWith("time jumps 1 times: back 20 min at minute") })
+    }
 }

@@ -294,6 +294,19 @@ class TripRepository(context: Context) {
         sampleDao.countSamplesForTrip(tripId)
     }
 
+    /**
+     * Removes copies of readings from the database and returns how many. Nothing is removed when fewer
+     * readings would remain than the trip file holds ([fileRows], 1 % allowed for damaged rows).
+     */
+    suspend fun removeRepeatedSamples(tripId: String, fileRows: Int): Int = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val removed = sampleDao.deleteRepeatedSamples(tripId)
+            val left = sampleDao.countSamplesForTrip(tripId)
+            check(fileRows > 0 && left >= fileRows * 0.99) { "only $left of $fileRows readings would remain" }
+            removed
+        }
+    }
+
     suspend fun deleteSamplesForTrip(tripId: String) = withContext(Dispatchers.IO) {
         sampleDao.deleteSamplesForTrip(tripId)
     }

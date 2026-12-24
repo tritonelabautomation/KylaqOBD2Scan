@@ -559,6 +559,8 @@ class RecordingManager(
      *
      * @param recovered true when the session was rebuilt after the process died, so the trip says
      *                  so in its adapter field instead of pretending it ended with a clean STOP.
+     * @param useLiveAltitude false for a merge: the live GPS altitude belongs to the last recording,
+     *                        not to the older trips being merged.
      * @return the saved recording, or null when [txList] holds nothing worth saving.
      */
     internal suspend fun finalizeSession(
@@ -566,7 +568,8 @@ class RecordingManager(
         txList: List<TransactionRecord>,
         sampleList: List<SynchronizedSample>,
         rawLogFile: File?,
-        recovered: Boolean
+        recovered: Boolean,
+        useLiveAltitude: Boolean = true
     ): SavedRecording? {
         if (txList.isEmpty()) return null
         val sessionId = metadata.sessionId
@@ -597,7 +600,7 @@ class RecordingManager(
         // trip used to show "-- m" even though every journaled sample row carries its altitude_m.
         // Fall back to reducing the persisted rows through the same plausibility gate; null only
         // when no row ever held an altitude. Never invented, never lost.
-        val liveAlt = com.example.di.AppContainer.tripAltitudeStats()
+        val liveAlt = if (useLiveAltitude) com.example.di.AppContainer.tripAltitudeStats() else null
         val journalRoute = journal.routeFile(sessionId)
         val routePtsAlts = if (journalRoute.exists() && journalRoute.length() > 0) {
             GpxExporter.readRoutePointsFromCsv(journalRoute).mapNotNull { it.altitudeM }
@@ -1962,6 +1965,7 @@ class RecordingManager(
      *
      * The merged trip replays wide rows from the combined transactions so its
      * fuel, trends and altitude are computed from the same pure fold as live.
+     * Readings that more than one trip holds are kept once ([MergedReadings]).
      * Original trips and raw files remain available as children of the merged trip. Returns the new SavedRecording or null when nothing to merge.
      */
     suspend fun mergeSessions(sessionIds: List<String>, newName: String? = null): SavedRecording? =
@@ -1971,7 +1975,7 @@ class RecordingManager(
             val distinctIds = sessionIds.distinct()
             if (distinctIds.size < 2) return@withContext null
 
-            val allTx = mutableListOf<TransactionRecord>()
+            val trips = mutableListOf<List<TransactionRecord>>()
             var firstMeta: RecordingMetadata? = null
             var earliestMs = Long.MAX_VALUE
             var latestMs = Long.MIN_VALUE
@@ -1984,7 +1988,7 @@ class RecordingManager(
                 val dir = File(recordingsDir, "session_$id")
                 val txFile = File(dir, "${id}_transactions.csv")
                 val loaded = if (txFile.exists()) {
-                    CsvExporter.readTransactionsFromCsv(txFile)
+                    CsvExporter.readTransactionsFromCsv(txFile, mustBeComplete = true)
                 } else {
                     emptyList()
                 }
@@ -1993,7 +1997,7 @@ class RecordingManager(
                     val w = SessionRecoveryPolicy.wallEpochMs(tx.timestampUtc, tx.timestampMonotonic)
                     if (w == tx.timestampMonotonic) tx else tx.copy(timestampMonotonic = w)
                 }
-                allTx += wall
+                trips += wall
                 for (tx in wall) {
                     val ms = tx.timestampMonotonic
                     if (ms in RecordTime.MIN_PLAUSIBLE_EPOCH_MS..RecordTime.MAX_PLAUSIBLE_EPOCH_MS) {
@@ -2017,8 +2021,8 @@ class RecordingManager(
                 }
             }
 
-            if (allTx.size < 2) return@withContext null
-            val sorted = allTx.sortedBy { it.timestampMonotonic }
+            val sorted = MergedReadings.combine(trips).rows
+            if (sorted.size < 2) return@withContext null
             if (earliestMs == Long.MAX_VALUE) {
                 earliestMs = sorted.first().timestampMonotonic
                 latestMs = sorted.last().timestampMonotonic
@@ -2047,26 +2051,47 @@ class RecordingManager(
                 merge = { acc, tx -> mergeSample(acc, tx).copy(altitudeM = tx.altitudeM) }
             )
 
-            val saved = finalizeSession(
-                metadata = metadata,
-                txList = sorted,
-                sampleList = sampleList,
-                rawLogFile = null,
-                recovered = false
-            ) ?: return@withContext null
-
-            try {
+            val saved = try {
+                val result = finalizeSession(
+                    metadata = metadata,
+                    txList = sorted,
+                    sampleList = sampleList,
+                    rawLogFile = null,
+                    recovered = false,
+                    useLiveAltitude = false
+                ) ?: return@withContext null
+                // finalizeSession logs a failed file or database write and goes on. The original
+                // trips are hidden below, so the merged trip must be complete first.
+                val missing = missingParts(newId, sorted.size)
+                check(missing.isEmpty()) { "not saved completely (${missing.joinToString()}). The original trips are unchanged" }
                 tripRepository.linkMergedChildren(newId, distinctIds)
-            } catch (e: Exception) {
-                // Do not hide any leg if linking fails. Remove the incomplete parent.
-                File(recordingsDir, "session_$newId").deleteRecursively()
-                tripRepository.deleteTrip(newId)
+                result
+            } catch (e: Throwable) {
+                // Do not hide any leg and leave no half trip behind, also when the app is being
+                // closed or memory ran out.
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    File(recordingsDir, "session_$newId").deleteRecursively()
+                    tripRepository.deleteTrip(newId)
+                }
                 throw e
             }
 
             loadSavedRecordings()
             saved
         }
+
+    /** Parts of a saved trip that are absent or do not hold [rows] rows. Empty when the trip is complete. */
+    internal suspend fun missingParts(sessionId: String, rows: Int): List<String> {
+        val dir = File(recordingsDir, "session_$sessionId")
+        return listOfNotNull(
+            "readings file".takeIf { SessionJsonReader.countTransactionRows(File(dir, "${sessionId}_transactions.csv")) != rows },
+            "samples file".takeIf { File(dir, "${sessionId}_samples.csv").length() == 0L },
+            "JSON file".takeIf { File(dir, "$sessionId.json").length() == 0L },
+            "database".takeIf {
+                tripRepository.getTripById(sessionId) == null || tripRepository.sampleCountForTrip(sessionId) != rows
+            }
+        )
+    }
 
     /**
      * Imports a single ZIP archive from a content URI.
