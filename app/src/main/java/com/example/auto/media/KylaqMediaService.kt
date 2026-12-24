@@ -58,7 +58,7 @@ class KylaqMediaService : MediaBrowserService() {
                     trip = trip,
                     recording = recording
                 )
-            }.sample(1000L)
+            }.sample(2000L)
                 .collect { input ->
                     val tiles = CarTiles.build(input, AppContainer.settingsRepository.alertThresholds())
 

@@ -189,9 +189,6 @@ class ObdScheduler(
     private val queryGapEwmaMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val lastQueryAttemptMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    /** Measured answer time of the attached adapter (EWMA of good replies); null until the first one. */
-    @Volatile private var replyEwmaMs: Long? = null
-
     private suspend fun applyCanHeaderAndFilter(
         transport: ElmTransport,
         desiredHeader: String,
@@ -238,7 +235,6 @@ class ObdScheduler(
         currentRxFilter = ""
         queryGapEwmaMs.clear()
         lastQueryAttemptMs.clear()
-        replyEwmaMs = null
 
         // Launch periodic staleness check supervisor.
         // Per-ECU-PID staleness tracking: "7E8_010C" and "7E9_010C" age independently,
@@ -260,7 +256,7 @@ class ObdScheduler(
         }
 
         pollingJob = scope.launch(Dispatchers.IO) {
-            val planner = PollPlanner()
+            val lastPollTimeMap = mutableMapOf<String, Long>()
             val lastProbeTimeMap = mutableMapOf<String, Long>()
 
             try {
@@ -286,34 +282,35 @@ class ObdScheduler(
                     }
                 )
 
-                // One pass: as many requests as there are enabled PIDs, each time the one that is needed
-                // most (see PollPlanner). Then the probe below gets its turn.
-                for (step in prioritizedPids.indices) {
+                for (pidDef in prioritizedPids) {
                     if (!isActive || !transport.isConnected) break
 
                     // Rule 5: Live polling is allowed ONLY for PIDs that have been directly validated
                     // Reject: NOT_TESTED, BITMAP_SUPPORTED, TIMEOUT, NO_DATA, CAN_ERROR, NOT_SUPPORTED
-                    val candidates = prioritizedPids.filter { capabilityManager.isLiveEligible(it.id) }.map {
-                        // Priority floor: catalogue entries without an explicit interval
-                        // inherit a 250 ms default, which made validated SLOW PIDs (ambient,
-                        // trims, tank...) due on every serial pass and inflated the cycle -
-                        // see PollingPriority.floorMs.
-                        PollPlanner.Candidate(
-                            it.id,
-                            (maxOf(it.defaultIntervalMs, it.priority.floorMs) * speedMode.multiplier).toLong().coerceAtLeast(60L)
-                        )
+                    if (!capabilityManager.isLiveEligible(pidDef.id)) {
+                        continue
                     }
-                    val now = SystemClock.elapsedRealtime()
-                    val nextId = planner.next(candidates, now)?.id ?: break
-                    planner.markPolled(nextId, now)
-                    executePidQuery(transport, prioritizedPids.first { it.id == nextId })
 
-                    val interCommandDelay = when (speedMode) {
-                        PollingSpeedMode.SAFE -> 100L
-                        PollingSpeedMode.NORMAL -> PollPlanner.pauseMs(30L, replyEwmaMs)
-                        PollingSpeedMode.FAST -> 10L
+                    // Priority floor: catalogue entries without an explicit interval
+                    // inherit a 250 ms default, which made validated SLOW PIDs (ambient,
+                    // trims, tank...) due on every serial pass and inflated the cycle -
+                    // see PollingPriority.floorMs.
+                    val intervalMs = (maxOf(pidDef.defaultIntervalMs, pidDef.priority.floorMs) *
+                        speedMode.multiplier).toLong().coerceAtLeast(60L)
+                    val lastTime = lastPollTimeMap[pidDef.id] ?: 0L
+                    val now = SystemClock.elapsedRealtime()
+
+                    if (now - lastTime >= intervalMs) {
+                        lastPollTimeMap[pidDef.id] = now
+                        executePidQuery(transport, pidDef)
+
+                        val interCommandDelay = when (speedMode) {
+                            PollingSpeedMode.SAFE -> 100L
+                            PollingSpeedMode.NORMAL -> 30L
+                            PollingSpeedMode.FAST -> 10L
+                        }
+                        delay(interCommandDelay)
                     }
-                    delay(interCommandDelay)
                 }
 
                 // LINEAGE FIX (2026-09-12, owner report: "most dashboard variables empty"):
@@ -412,7 +409,6 @@ class ObdScheduler(
         currentRxFilter = ""
         queryGapEwmaMs.clear()
         lastQueryAttemptMs.clear()
-        replyEwmaMs = null
     }
 
     /**
@@ -485,10 +481,6 @@ class ObdScheduler(
         val rxUtc = getNowStamp()
         val rxMonotonic = SystemClock.elapsedRealtime()
 
-        if (elmResponse.status == ResponseStatus.OK) {
-            val reply = rxMonotonic - txMonotonic
-            replyEwmaMs = replyEwmaMs?.let { (it * 7L + reply) / 8L } ?: reply
-        }
         if (elmResponse.status != ResponseStatus.OK) {
             _errorCount.value++
             if (elmResponse.status == ResponseStatus.TIMEOUT ||
