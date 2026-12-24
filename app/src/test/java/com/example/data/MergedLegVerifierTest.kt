@@ -40,6 +40,14 @@ class MergedLegVerifierTest {
         assertEquals(1, MergedLegVerifier.verify(file("a", row("a", 1), row("a", 1)), file("m", row("m", 1))).missing)
     }
 
+    @Test fun adapterNoiseWithoutTimeAndValueIsIgnoredButAValueWithoutTimeIsNot() {
+        val merged = file("m", row("m", 1))
+        // Row taken from the owner's drive of 2026-10-13.
+        val r = MergedLegVerifier.verify(file("a", row("a", 1), "a,01,0,RX,,NO CAN FRAMES,x,NO_DATA,,,,,,OK,"), merged)
+        assertTrue("$r", r.allReadingsInMerged)
+        assertFalse(MergedLegVerifier.verify(file("b", row("b", 1), "b,01,0,RX,7E8,010C,410C0F28,01,0C,Name,410C0F28,970.000,rpm,OK,"), merged).allReadingsInMerged)
+    }
+
     @Test fun damagedEmptyAbsentOrSameFilesNeverAllowDeleting() {
         val ok = file("m", row("m", 1))
         assertFalse(MergedLegVerifier.verify(file("cut", row("a", 1), "a,2026-10-12T15"), ok).allReadingsInMerged)

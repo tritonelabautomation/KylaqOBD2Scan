@@ -41,7 +41,7 @@ object MergedLegVerifier {
         var unreadable = 0
         forEachRow(legTx) { p ->
             val k = key(p)
-            if (k == null) unreadable++ else { readings++; val h = hash(k); open[h] = (open[h] ?: 0) + 1 }
+            if (k == null) { if (!isNoise(p)) unreadable++ } else { readings++; val h = hash(k); open[h] = (open[h] ?: 0) + 1 }
         }
         forEachRow(mergedTx) { p ->
             key(p)?.let { k -> val h = hash(k); open[h]?.let { n -> if (n == 1) open.remove(h) else open[h] = n - 1 } }
@@ -56,6 +56,9 @@ object MergedLegVerifier {
     private inline fun forEachRow(file: File, action: (List<String>) -> Unit) = file.useLines { lines ->
         lines.drop(1).forEach { if (it.isNotBlank()) action(CsvExporter.splitCsvLine(it)) }
     }
+
+    /** Adapter noise such as "NO CAN FRAMES": a whole row with neither a valid time nor a value holds no reading. */
+    private fun isNoise(p: List<String>) = p.size >= 14 && p[11].isBlank()
 
     /** Session id and the monotonic column are left out: merging rewrites both. */
     private fun key(p: List<String>): String? {
