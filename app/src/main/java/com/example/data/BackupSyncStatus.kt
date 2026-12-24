@@ -9,7 +9,8 @@ package com.example.data
  *
  * The backup is a FULL ZIP (DriveBackupClient.sendBackup): all session dirs +
  * app_data_snapshot.json (fuel, car-pool, expenses, docs, reminders, plans, settings).
- * So "synced" means: this item's last modification instant is <= lastBackupTimestamp.
+ * So "synced" means: this item's last modification instant is <= lastBackupTimestamp, the start of
+ * the newest backup that was read back from Drive and matched.
  *
  * Pure JVM — unit-tested.
  */

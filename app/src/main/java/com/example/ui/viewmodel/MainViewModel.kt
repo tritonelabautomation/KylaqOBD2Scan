@@ -444,23 +444,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         triggerImmediateBackup()
     }
 
-    fun triggerImmediateBackup() {
-        viewModelScope.launch {
-            try {
-                settingsRepository.driveTreeUri()?.let { tree ->
-                    com.example.backup.DriveBackupClient.sendBackup(
-                        getApplication(), android.net.Uri.parse(tree), recordingManager
-                    )
-                    settingsRepository.setLastBackupTimestamp(System.currentTimeMillis())
-                }
-            } catch (_: Exception) {}
-            try {
-                if (settingsRepository.googleAccountEmail.value != null) {
-                    cloudBackupManager.performBackupNow()
-                }
-            } catch (_: Exception) {}
-        }
-    }
+    fun triggerImmediateBackup() = cloudBackupManager.requestBackup()
 
     fun addExpense(e: com.example.data.ExpenseCodec.ExpenseEntry) {
         expenseRepository.add(e)
@@ -853,6 +837,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshLocationPermissionState()
+        cloudBackupManager.onAppStart()
     }
 
     init {
@@ -877,23 +862,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         insightsPersistedForRecording = true
                         persistDriveInsights()
                     }
-                    try {
-                        settingsRepository.driveTreeUri()?.let { tree ->
-                            com.example.backup.DriveBackupClient.sendBackup(
-                                getApplication(), android.net.Uri.parse(tree), recordingManager
-                            )
-                            settingsRepository.setLastBackupTimestamp(System.currentTimeMillis())
-                        }
-                    } catch (_: Exception) {}
-                    try {
-                        if (settingsRepository.googleAccountEmail.value != null) {
-                            AppContainer.cloudBackupManager.performBackupNow()
-                        } else {
-                            AppContainer.cloudBackupManager.performAutoBackupIfNeeded()
-                        }
-                    } catch (_: Exception) {}
                     refreshUnsavedRawLogs()
                 }
+                // Every finished trip, whoever stopped it (screen, notification, Android Auto).
+                if (wasRecording && !recording) cloudBackupManager.requestBackup()
                 wasRecording = recording
             }
         }
@@ -2144,21 +2116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 persistDriveInsights()
             }
             recordingManager.stopRecording()
-            try {
-                settingsRepository.driveTreeUri()?.let { tree ->
-                    com.example.backup.DriveBackupClient.sendBackup(
-                        getApplication(), android.net.Uri.parse(tree), recordingManager
-                    )
-                    settingsRepository.setLastBackupTimestamp(System.currentTimeMillis())
-                }
-            } catch (_: Exception) {}
-            try {
-                if (settingsRepository.googleAccountEmail.value != null) {
-                    cloudBackupManager.performBackupNow()
-                } else {
-                    cloudBackupManager.performAutoBackupIfNeeded()
-                }
-            } catch (_: Exception) {}
+            cloudBackupManager.requestBackup()
             // A finished stop can reveal older orphaned raw logs (or fail partially) -
             // keep the recovery banner in Trips & Recordings up to date.
             refreshUnsavedRawLogs()

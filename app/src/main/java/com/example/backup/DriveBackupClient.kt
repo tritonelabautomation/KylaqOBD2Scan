@@ -5,13 +5,9 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.RecordingManager
 import com.example.data.ZipExporter
-import com.example.data.ZipImporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * Google Drive backup WITHOUT OAuth — the Fuelio-style sync that actually works out of the box.
@@ -50,77 +46,184 @@ object DriveBackupClient {
             }
         }.getOrDefault(false)
 
+    /** Outcome of one upload. [verified] = read back from the folder with the same size and SHA-256. */
+    data class SentBackup(val name: String, val sizeBytes: Long, val trips: Int, val verified: Boolean)
+
+    /** What a full read of a backup ZIP found. [error] null = every byte readable, checksums right. */
+    data class ZipCheck(val sizeBytes: Long, val sha256: String, val trips: Int, val error: String?)
+
+    /** Waits before each read-back: Drive may need a moment before it returns a new file. */
+    internal var confirmDelaysMs = longArrayOf(0, 3_000, 7_000, 15_000, 30_000)
+
+    /** A copy that is still wrong after this long is not "still arriving" any more. */
+    internal var giveUpAfterMs = 10 * 60_000L
+
     /**
-     * Zips every recording plus the two things that used to be lost on a reinstall and
-     * writes it into the chosen Drive folder. Returns the file name.
+     * Zips every recording, the raw logs and the app data snapshot (fuel ledger, car pool,
+     * expenses, settings - see [AppDataSnapshot]), writes the ZIP into the chosen Drive folder and
+     * reads it back to compare size and SHA-256.
      *
-     * Added 2026-09-16 so that migrating to a stably-signed build (one final uninstall)
-     * and any future phone move are lossless:
-     *  - `raw_logs/raw_log_*.txt` — drives killed before STOP, the only copy of those
-     *    trips; after a restore the recovery banner rebuilds them.
-     *  - `app_data_snapshot.json` — fuel ledger, ride/coast/tank insight logs, expenses,
-     *    documents, reminders, trip plans, maintenance and settings (all of which live in
-     *    SharedPreferences, not in `files/recordings/`).
+     * A copy that fails is deleted again, so it cannot stay behind as an empty file. A copy that
+     * could not be confirmed is kept and reported as not verified; [recheck] settles it later.
+     *
+     * The journal working directory is excluded on purpose (owner 2026-09-21, "duplicate entry"):
+     * finished trips live in the session folders and a drive in progress is covered by its raw log.
      */
-    suspend fun sendBackup(context: Context, treeUri: Uri, recordingManager: RecordingManager): String =
+    suspend fun sendBackup(context: Context, treeUri: Uri, recordingManager: RecordingManager): SentBackup =
         withContext(Dispatchers.IO) {
             val tree = DocumentFile.fromTreeUri(context, treeUri)
                 ?: error("Drive folder is no longer accessible - pick it again.")
-            val stamp = com.example.data.RecordTime.format("yyyyMMdd-HHmmss", System.currentTimeMillis())
+            val startedMs = System.currentTimeMillis()
+            val stamp = com.example.data.RecordTime.format("yyyyMMdd-HHmmss", startedMs)
             val name = "kylaq-obd-backup-$stamp.zip"
+            // Left behind by uploads that failed in earlier versions.
+            context.cacheDir.listFiles().orEmpty()
+                .filter { it.name.startsWith("kylaq-obd-backup-") && it.name.endsWith(".zip") }
+                .forEach { it.delete() }
             val cacheZip = File(context.cacheDir, name)
             val snapshotFile = File(context.cacheDir, AppDataSnapshot.FILE_NAME)
-            // EXCLUDE the journal working directory (owner 2026-09-21: "Backup failed:
-            // duplicate entry: <id>_transactions.csv", "Last synchronized: Never"). A
-            // clean STOP keeps the finished journal beside the finalized session files on
-            // purpose (DATA-LOSS FIX 4), and both carry "<id>_transactions.csv" - zipping
-            // the tree unfiltered handed the zip the same entry name twice and every
-            // backup since the journal shipped died on it. The journal is working state:
-            // finalized data lives in the session dirs, and a drive still in progress is
-            // covered by its raw log, which IS packed below.
-            val journalDir = File(recordingManager.recordingsDir, "journal")
-            val journalPrefix = journalDir.path + File.separator
-            val files = recordingManager.recordingsDir.walkTopDown()
-                .filter { it.isFile && !it.path.startsWith(journalPrefix) }
-                .toMutableList()
+            try {
+                val files = BackupContents.pick(
+                    recordingManager.recordingsDir, File(context.filesDir, "raw_logs")
+                ).toMutableList()
+                // Crash journal (owner 2026-09-20): the reason for a crash reaches Drive even if
+                // the phone never opens cleanly again. Restore ignores the crash_* names.
+                files += com.example.data.CrashJournal.journalDir(context).listFiles().orEmpty().filter { it.isFile }
+                // Best-effort: a snapshot failure must not cost the owner their recordings.
+                runCatching { PrefsSnapshotter.writeToFile(context, snapshotFile) }.onSuccess { files += it }
 
-            val rawLogsDir = File(context.filesDir, "raw_logs")
-            if (rawLogsDir.isDirectory) {
-                files += rawLogsDir.listFiles()?.filter { it.isFile && it.name.startsWith("raw_log_") }
-                    ?: emptyList()
+                ZipExporter.createTripZip(cacheZip, files)
+                val packed = java.util.zip.ZipFile(cacheZip).use { z -> z.entries().asSequence().map { it.name }.toSet() }
+                val missing = files.map { it.name }.toSet() - packed
+                check(missing.isEmpty()) { "${missing.size} file(s) did not get into the backup, e.g. ${missing.first()}" }
+                val (size, sha) = cacheZip.inputStream().use { digest(it) }
+                val trips = BackupContents.tripCount(packed.toList())
+
+                val doc = tree.createFile("application/zip", name)
+                    ?: error("Drive refused to create $name - pick the folder again if this repeats.")
+                val receipt = BackupReceipts.Receipt(
+                    doc.uri.toString(), treeUri.toString(), name, size, sha, trips, startedMs,
+                    BackupReceipts.State.UPLOADING
+                )
+                BackupReceipts.put(context, receipt)
+                try {
+                    context.contentResolver.openOutputStream(doc.uri)?.use { out ->
+                        cacheZip.inputStream().use { it.copyTo(out) }
+                    } ?: error("Drive folder is not writable")
+                } catch (e: Exception) {
+                    // If it cannot be deleted now (no network), the receipt stays and recheck() retries.
+                    if (runCatching { doc.delete() }.getOrDefault(false)) BackupReceipts.remove(context, receipt.uri)
+                    throw e
+                }
+                var verified = false
+                for (wait in confirmDelaysMs) {
+                    kotlinx.coroutines.delay(wait)
+                    if (readBack(context, doc.uri) == size to sha) { verified = true; break }
+                }
+                BackupReceipts.put(
+                    context,
+                    receipt.copy(state = if (verified) BackupReceipts.State.VERIFIED else BackupReceipts.State.UNCONFIRMED)
+                )
+                SentBackup(name, size, trips, verified)
+            } finally {
+                cacheZip.delete()
+                snapshotFile.delete()
             }
-
-            // Crash journal (owner 2026-09-20: "No app crash logs why it has crashed"):
-            // every recorded crash rides along in the backup, so the reason reaches Drive
-            // even if the phone itself never opens cleanly again. ZipImporter ignores the
-            // crash_* names on restore (Kind.UNKNOWN), so they can never pollute a trip.
-            val crashDir = com.example.data.CrashJournal.journalDir(context)
-            if (crashDir.isDirectory) {
-                files += crashDir.listFiles()?.filter { it.isFile } ?: emptyList()
-            }
-
-            // Best-effort: a snapshot failure must not cost the owner their recordings.
-            runCatching { PrefsSnapshotter.writeToFile(context, snapshotFile) }
-                .onSuccess { files += it }
-
-            ZipExporter.createTripZip(cacheZip, files)
-            snapshotFile.delete()
-
-            val doc = tree.createFile("application/zip", name)
-                ?: error("Drive refused to create $name")
-            context.contentResolver.openOutputStream(doc.uri)?.use { out ->
-                cacheZip.inputStream().use { it.copyTo(out) }
-            } ?: error("Drive folder is not writable")
-            cacheZip.delete()
-            name
         }
 
-    /** Imports a backup ZIP from Drive: every trip session, unsaved raw logs and the data snapshot. */
-    suspend fun restoreBackup(context: Context, uri: Uri, recordingManager: RecordingManager): String =
-        withContext(Dispatchers.IO) {
-            val result = ZipImporter.importTripZip(
-                context, uri, recordingManager.recordingsDir, recordingManager.tripRepository
-            )
-            result.toString()
+    /**
+     * Settles uploads that were cut off or not confirmed. A copy that reads back correctly becomes
+     * verified. One that is still wrong after [giveUpAfterMs] is deleted - only ever a file this
+     * phone created. One that cannot be read right now (offline) is left for the next time.
+     *
+     * @return start time of the newest backup in [treeUri] confirmed here, or null.
+     */
+    suspend fun recheck(context: Context, treeUri: String?): Long? = withContext(Dispatchers.IO) {
+        var newest: Long? = null
+        for (r in BackupReceipts.all(context).filter { it.state != BackupReceipts.State.VERIFIED }) {
+            val uri = Uri.parse(r.uri)
+            val copy = readBack(context, uri) ?: continue
+            if (copy == r.sizeBytes to r.sha256) {
+                BackupReceipts.put(context, r.copy(state = BackupReceipts.State.VERIFIED))
+                if (r.treeUri == treeUri) newest = maxOf(newest ?: 0L, r.startedMs)
+            } else if (System.currentTimeMillis() - r.startedMs > giveUpAfterMs) {
+                val gone = runCatching { DocumentFile.fromSingleUri(context, uri)?.delete() }.getOrNull() == true
+                if (gone) BackupReceipts.remove(context, r.uri)
+            }
         }
+        newest
+    }
+
+    /** Reads a whole backup from Drive: every entry with its checksum, the trip count and the hash. */
+    suspend fun checkBackup(context: Context, uri: Uri): ZipCheck = withContext(Dispatchers.IO) {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val names = mutableListOf<String>()
+        var size = 0L
+        var tail = ByteArray(0)
+        val counting = { input: java.io.InputStream ->
+            object : java.io.FilterInputStream(input) {
+                override fun read(): Int = super.read().also { if (it >= 0) seen(byteArrayOf(it.toByte()), 0, 1) }
+                override fun read(b: ByteArray, off: Int, len: Int): Int =
+                    super.read(b, off, len).also { if (it > 0) seen(b, off, it) }
+                private fun seen(b: ByteArray, off: Int, len: Int) {
+                    size += len
+                    md.update(b, off, len)
+                    tail = (tail + b.copyOfRange(maxOf(off, off + len - ZIP_END_SIZE), off + len)).takeLast(ZIP_END_SIZE).toByteArray()
+                }
+            }
+        }
+        val problem = try {
+            val input = context.contentResolver.openInputStream(uri) ?: error("Drive did not open the file")
+            counting(input).use { stream ->
+                val zip = java.util.zip.ZipInputStream(stream)
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    while (zip.read(buffer) >= 0) Unit
+                    names += entry.name
+                }
+                while (stream.read(buffer) >= 0) Unit
+            }
+            when {
+                size == 0L -> "the file is empty"
+                names.isEmpty() -> "it is not a readable ZIP"
+                // A file cut off between two entries reads without an error; only the end record
+                // of the ZIP says how many files there should be.
+                filesPromised(tail) != (names.size and 0xFFFF) -> "it is cut off: only ${names.size} file(s) arrived"
+                else -> null
+            }
+        } catch (e: Exception) {
+            if (size == 0L) "the file could not be read (${e.message})" else "it is damaged or incomplete (${e.message})"
+        }
+        ZipCheck(size, md.digest().toHex(), BackupContents.tripCount(names), problem)
+    }
+
+    private const val ZIP_END_SIZE = 22
+
+    /** Entry count in the ZIP end record, or null when the file does not end with one. */
+    private fun filesPromised(tail: ByteArray): Int? {
+        val signature = byteArrayOf(0x50, 0x4b, 0x05, 0x06)
+        if (tail.size < ZIP_END_SIZE || !tail.copyOf(4).contentEquals(signature)) return null
+        return (tail[10].toInt() and 0xFF) or ((tail[11].toInt() and 0xFF) shl 8)
+    }
+
+    /** Size and SHA-256 of what the folder returns now, or null when it cannot be read. */
+    private fun readBack(context: Context, uri: Uri): Pair<Long, String>? = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { digest(it) }
+    }.getOrNull()
+
+    private fun digest(input: java.io.InputStream): Pair<Long, String> {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(65536)
+        var size = 0L
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            md.update(buffer, 0, n)
+            size += n
+        }
+        return size to md.digest().toHex()
+    }
+
+    private fun ByteArray.toHex() = joinToString("") { "%02x".format(it) }
 }

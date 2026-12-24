@@ -29,7 +29,12 @@ data class ZipImportResult(
 
 object ZipImporter {
 
-    private const val MAX_ZIP_UNCOMPRESSED_BYTES = 2048 * 1024 * 1024L // 2GB safety ceiling for multi-month backups
+    /**
+     * Share of the free space a ZIP may unpack to; the rest is for the bundles and the database.
+     * Was a fixed 2 GB, which a backup of about 45 real trips exceeds - it could be written but
+     * never restored.
+     */
+    private const val UNPACK_SHARE_OF_FREE_SPACE = 0.6
 
     /**
      * Imports a user-selected ZIP from a content Uri (SAF / ACTION_OPEN_DOCUMENT).
@@ -105,15 +110,16 @@ object ZipImporter {
                 sessionGroups.size > 1 -> sessionGroups.map { (sessionId, groupNames) ->
                     val groupDir = File(tempDir, "group_$sessionId").apply { mkdirs() }
                     val groupFiles = groupNames.mapNotNull { name ->
-                        tripFiles.firstOrNull { it.name == name }?.also { source ->
-                            runCatching { source.copyTo(File(groupDir, source.name), overwrite = true) }
-                        }
-                        File(groupDir, name).takeIf { it.exists() }
+                        // Moved, not copied: a big backup must not need the space twice.
+                        val target = File(groupDir, name)
+                        tripFiles.firstOrNull { it.name == name }?.renameTo(target)
+                        target.takeIf { it.exists() }
                     }
-                    importSingleSession(groupFiles, recordingsDir, tripRepository)
+                    importSingleSession(groupFiles, recordingsDir, tripRepository, rawLogsDir)
+                        .also { groupDir.deleteRecursively() }
                 }
                 // Exactly one session, or a legacy ZIP whose files carry no session id.
-                else -> listOf(importSingleSession(tripFiles, recordingsDir, tripRepository))
+                else -> listOf(importSingleSession(tripFiles, recordingsDir, tripRepository, rawLogsDir))
             }
 
             val succeeded = results.count { it.success }
@@ -149,7 +155,8 @@ object ZipImporter {
     private suspend fun importSingleSession(
         unzippedFiles: List<File>,
         recordingsDir: File,
-        tripRepository: TripRepository
+        tripRepository: TripRepository,
+        rawLogsDir: File
     ): ZipImportResult {
         // Explicit return: unlike the old `= withContext { ... }` expression body this is a
         // block body, where a trailing try/catch is a statement, not a value.
@@ -243,6 +250,28 @@ object ZipImporter {
                             )
                         }
                     }
+                } catch (e: OutOfMemoryError) {
+                    // A long drive's JSON is tens of MB. Stream its header and take the readings
+                    // from the CSV below instead of losing the trip.
+                    txEntities.clear()
+                    SessionJsonReader.readMetadata(jsonFile.reader())?.let { m ->
+                        sessionId = m.sessionId
+                        sessionName = m.sessionName
+                        vehicle = m.vehicle
+                        profile = m.profile
+                        adapter = m.adapter
+                        protocol = m.protocol
+                        startTimeUtc = m.startTimeUtc
+                        endTimeUtc = m.endTimeUtc
+                        appVersion = m.appVersion
+                        maxAltitudeM = m.maxAltitudeM
+                        minAltitudeM = m.minAltitudeM
+                        minVoltageV = m.minVoltageV
+                        maxVoltageV = m.maxVoltageV
+                        startFuelPercent = m.startFuelPercent
+                        endFuelPercent = m.endFuelPercent
+                        fuelDeltaPercent = m.fuelDeltaPercent
+                    }
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
@@ -327,12 +356,21 @@ object ZipImporter {
                 sampleCsv.copyTo(destSampleCsv, overwrite = true)
                 // Count lines in sample CSV
                 try {
-                    parsedSampleCount = maxOf(0, sampleCsv.readLines().size - 1)
+                    parsedSampleCount = sampleCsv.useLines { maxOf(0, it.count() - 1) }
                 } catch (_: Exception) {}
             }
 
             if (rawLog != null && rawLog.exists()) {
                 rawLog.copyTo(destRaw, overwrite = true)
+                // The backup carries this log once; merging trips reads it from raw_logs.
+                val live = File(rawLogsDir, "${com.example.backup.BackupLayout.RAW_LOG_PREFIX}$sessionId.txt")
+                if (!live.exists()) runCatching { rawLog.copyTo(live) }
+            }
+
+            // GPS track. Was in every backup, but ignored here, so a restore lost all routes.
+            val routeFiles = com.example.backup.BackupLayout.ROUTE_SUFFIXES.mapNotNull { suffix ->
+                unzippedFiles.firstOrNull { it.name.endsWith(suffix, ignoreCase = true) }
+                    ?.copyTo(File(sessionDir, "$sessionId$suffix"), overwrite = true)
             }
 
             // Ensure destination has a self-contained bundle.zip
@@ -341,7 +379,7 @@ object ZipImporter {
                 destTxCsv.takeIf { it.exists() },
                 destSampleCsv.takeIf { it.exists() },
                 destRaw.takeIf { it.exists() }
-            )
+            ) + routeFiles
             if (filesForBundle.isNotEmpty()) {
                 ZipExporter.createTripZip(destBundleZip, filesForBundle)
             }
@@ -367,6 +405,8 @@ object ZipImporter {
             val endMillis = SessionTime.parseMillis(endTimeUtc) ?: startMillis
             val durationSec = SessionTime.durationSeconds(startTimeUtc, endTimeUtc)
 
+            // Restoring over a trip that is still here must not undo its merge link or its notes.
+            val existing = tripRepository.getTripById(sessionId)
             val tripEntity = TripEntity(
                 id = sessionId,
                 title = sessionName,
@@ -395,7 +435,9 @@ object ZipImporter {
                 maxVoltageV = maxVoltageV,
                 startFuelPercent = startFuelPercent,
                 endFuelPercent = endFuelPercent,
-                fuelDeltaPercent = fuelDeltaPercent
+                fuelDeltaPercent = fuelDeltaPercent,
+                notes = existing?.notes.orEmpty(),
+                mergedIntoId = existing?.mergedIntoId
             )
             tripRepository.insertTrip(tripEntity)
 
@@ -421,6 +463,8 @@ object ZipImporter {
                         sequence = idx.toLong()
                     )
                 }
+                // Replace, not add: a second restore used to double every reading of the trip.
+                tripRepository.deleteSamplesForTrip(sessionId)
                 tripRepository.insertSamples(dbSamples)
             }
 
@@ -432,6 +476,8 @@ object ZipImporter {
                 sampleCount = if (parsedSampleCount > 0) parsedSampleCount else txEntities.size,
                 message = "Successfully imported trip '$sessionName' ($sessionId) with ${txEntities.size} records."
             )
+        } catch (e: OutOfMemoryError) {
+            ZipImportResult(success = false, message = "Import failed: this trip is too large for the phone's memory.")
         } catch (e: Exception) {
             ZipImportResult(
                 success = false,
@@ -522,6 +568,7 @@ object ZipImporter {
     private fun unzipSafely(context: Context, uri: Uri, destDir: File): List<File> {
         val extractedFiles = mutableListOf<File>()
         var totalBytesRead = 0L
+        val limit = (destDir.usableSpace * UNPACK_SHARE_OF_FREE_SPACE).toLong()
         val inputStream: InputStream = context.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("Cannot open input stream for URI: $uri")
 
@@ -543,8 +590,8 @@ object ZipImporter {
                             var len: Int
                             while (zis.read(buffer).also { len = it } > 0) {
                                 totalBytesRead += len
-                                if (totalBytesRead > MAX_ZIP_UNCOMPRESSED_BYTES) {
-                                    throw IllegalStateException("Zip decompression size exceeded safety ceiling of 2GB.")
+                                if (totalBytesRead > limit) {
+                                    throw IllegalStateException("Not enough free space on the phone to unpack this backup. Free some space and try again.")
                                 }
                                 fos.write(buffer, 0, len)
                             }

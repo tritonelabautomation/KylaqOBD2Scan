@@ -53,7 +53,12 @@ fun DriveBackupScreen(
         )
     }
     var status by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    val cloud = viewModel.cloudBackupManager
+    val busy by cloud.isSyncing.collectAsState()
+    var receipts by remember { mutableStateOf<Map<String, com.example.backup.BackupReceipts.Receipt>>(emptyMap()) }
+    // Result of the Check button per backup: text and whether it is good.
+    var checks by remember { mutableStateOf<Map<String, Pair<String, Boolean>>>(emptyMap()) }
+    var checkingUri by remember { mutableStateOf<String?>(null) }
     var restoringName by remember { mutableStateOf<String?>(null) }
     var backups by remember { mutableStateOf<List<DriveBackupClient.BackupFile>>(emptyList()) }
     val autoBackup by settings.autoCloudBackup.collectAsState()
@@ -112,32 +117,45 @@ fun DriveBackupScreen(
                 return@launch
             }
             val result = DriveBackupClient.listBackups(context, uri)
+            val known = com.example.backup.BackupReceipts.all(context).associateBy { it.uri }
             withContext(Dispatchers.Main) {
                 backups = result
-                if (result.isEmpty()) {
-                    status = null
-                }
+                receipts = known
+                // Only the hint above is outdated now; an error message must stay readable.
+                if (status?.startsWith("Please re-select") == true) status = null
             }
         }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            runCatching {
+            val kept = runCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
                         android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
+            }.isSuccess
+            if (!kept) {
+                status = "Backup failed: this folder does not give the app lasting access. Pick another one."
+                return@rememberLauncherForActivityResult
             }
-            settings.setDriveTreeUri(uri.toString())
+            val isNew = settings.driveTreeUri() != uri.toString()
+            settings.linkDriveFolder(uri.toString())
             treeUri = uri
-            status = "Drive folder linked. Backups will be written here."
+            status = when {
+                cloud.phoneHasNoTrips() -> "Drive folder linked. This phone has no trips yet: use Restore below to bring them back."
+                isNew -> "Drive folder linked. A full backup into it starts now."
+                else -> "Drive folder linked. Backups will be written here."
+            }
             refreshList()
+            if (isNew) cloud.requestBackup(0L)
         }
     }
 
-    LaunchedEffect(treeUri) { refreshList() }
+    LaunchedEffect(treeUri, busy) { refreshList() }
+    val syncMessage by cloud.syncStatusMessage.collectAsState()
+    LaunchedEffect(syncMessage) { syncMessage?.let { status = it } }
 
     Scaffold(
         topBar = {
@@ -186,26 +204,27 @@ fun DriveBackupScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(if (treeUri == null) "Choose folder on Google Drive" else "Change Drive folder")
                         }
-                        if (treeUri != null) {
+                        if (treeUri == null) {
+                            Text(
+                                "No folder is linked: nothing is being backed up.",
+                                color = WarningRed, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                        } else {
+                            settings.googleAccountEmail.collectAsState().value?.let {
+                                Text(
+                                    "The folder must be in the Drive of $it. The app cannot see which " +
+                                        "account a folder belongs to, so check the account in the picker.",
+                                    color = TextSecondaryDark, fontSize = 10.sp,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = {
-                                        busy = true
-                                        status = "Sending backup…"
-                                        scope.launch {
-                                            status = try {
-                                                val name = DriveBackupClient.sendBackup(
-                                                    context, treeUri!!, viewModel.recordingManager
-                                                )
-                                                settings.setLastBackupTimestamp(System.currentTimeMillis())
-                                                refreshList()
-                                                "Backup uploaded: $name"
-                                            } catch (e: Exception) {
-                                                "Backup failed: ${e.message}"
-                                            }
-                                            busy = false
-                                        }
+                                        status = "Sending backup and checking it…"
+                                        scope.launch { status = cloud.performBackupNow().message }
                                     },
                                     enabled = !busy,
                                     modifier = Modifier.weight(1f)
@@ -220,7 +239,7 @@ fun DriveBackupScreen(
                                 Switch(checked = autoBackup, onCheckedChange = { settings.setAutoCloudBackup(it) })
                             }
                             Text(
-                                "Last backup: " + (if (lastBackup > 0) {
+                                "Last verified backup: " + (if (lastBackup > 0) {
                                     com.example.data.RecordTime.format("yyyy-MM-dd HH:mm:ss", lastBackup)
                                 } else {
                                     "never"
@@ -276,7 +295,7 @@ fun DriveBackupScreen(
                 status?.let {
                     Text(
                         it,
-                        color = if (it.startsWith("Backup failed") || it.startsWith("Restore failed") || it.startsWith("Drive folder inaccessible")) WarningRed else ElectricAmber,
+                        color = if (it.startsWith("Backup failed") || it.contains("NOT verified") || it.startsWith("Nothing was backed up") || it.startsWith("Restore failed") || it.startsWith("Drive folder inaccessible")) WarningRed else ElectricAmber,
                         fontSize = 11.sp
                     )
                 }
@@ -303,13 +322,32 @@ fun DriveBackupScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(file.name, color = CyberCyan, fontSize = 12.sp)
                             Text(
-                                "${file.sizeBytes / 1024} KB · ${java.util.Date(file.modifiedMs)}",
+                                "${com.example.backup.CloudBackupManager.sizeText(file.sizeBytes)} · ${java.util.Date(file.modifiedMs)}",
                                 color = TextSecondaryDark, fontSize = 10.sp
+                            )
+                            val key = file.uri.toString()
+                            val (text, good) = checks[key] ?: backupStateText(file.sizeBytes, receipts[key])
+                            Text(
+                                text,
+                                color = if (good) NeonEmerald else if (file.sizeBytes == 0L || key in checks) WarningRed else ElectricAmber,
+                                fontSize = 10.sp
                             )
                         }
                         TextButton(
+                            onClick = {
+                                val key = file.uri.toString()
+                                checkingUri = key
+                                scope.launch {
+                                    val c = DriveBackupClient.checkBackup(context, file.uri)
+                                    checks = checks + (key to backupCheckText(c, receipts[key]))
+                                    checkingUri = null
+                                }
+                            },
+                            enabled = checkingUri == null && restoringName == null && !busy
+                        ) { Text(if (checkingUri == file.uri.toString()) "Checking…" else "Check") }
+                        TextButton(
                             onClick = { pendingRestore = file },
-                            enabled = restoringName == null && !busy
+                            enabled = restoringName == null && !busy && file.sizeBytes > 0
                         ) {
                             Text(if (restoringName == file.name) "Restoring…" else "Restore")
                         }
@@ -341,14 +379,7 @@ fun DriveBackupScreen(
                         restoringName = target.name
                         status = "Restoring " + target.name
                         scope.launch {
-                            val outcome = try {
-                                "Restore finished: " + DriveBackupClient.restoreBackup(
-                                    context, target.uri, viewModel.recordingManager
-                                )
-                            } catch (e: Exception) {
-                                "Restore failed: " + (e.message ?: "error")
-                            }
-                            viewModel.recordingManager.loadSavedRecordings()
+                            val outcome = cloud.restore(target).message
                             status = outcome
                             restoringName = null
                             Toast.makeText(context, outcome, Toast.LENGTH_LONG).show()
@@ -359,4 +390,24 @@ fun DriveBackupScreen(
             dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("CANCEL") } }
         )
     }
+}
+
+/** State of a listed backup before anyone pressed Check. Second value: proven good. */
+internal fun backupStateText(sizeBytes: Long, receipt: com.example.backup.BackupReceipts.Receipt?): Pair<String, Boolean> = when {
+    sizeBytes == 0L -> "EMPTY - this file holds no backup" to false
+    receipt?.state == com.example.backup.BackupReceipts.State.VERIFIED && receipt.sizeBytes == sizeBytes ->
+        "Verified · ${receipt.trips} trip(s) · size and SHA-256 match" to true
+    receipt != null -> "NOT verified yet" to false
+    else -> "Not checked - press Check" to false
+}
+
+/** Result of reading the whole backup from Drive. */
+internal fun backupCheckText(
+    check: DriveBackupClient.ZipCheck,
+    receipt: com.example.backup.BackupReceipts.Receipt?
+): Pair<String, Boolean> = when {
+    check.error != null -> "NOT usable: ${check.error}" to false
+    receipt != null && receipt.sha256 != check.sha256 -> "NOT the same as the backup this phone sent" to false
+    else -> ("Good: ${check.trips} trip(s), everything readable" +
+        if (receipt != null) ", SHA-256 matches" else "") to true
 }

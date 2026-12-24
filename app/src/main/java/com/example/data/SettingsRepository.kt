@@ -91,7 +91,7 @@ class SettingsRepository(private val context: Context) {
     private val _autoCloudBackup = MutableStateFlow(prefs.getBoolean("auto_cloud_backup", false))
     val autoCloudBackup: StateFlow<Boolean> = _autoCloudBackup.asStateFlow()
 
-    private val _lastBackupTimestamp = MutableStateFlow(prefs.getLong("last_backup_timestamp", 0L))
+    private val _lastBackupTimestamp = MutableStateFlow(prefs.getLong("last_verified_backup_timestamp", 0L))
     val lastBackupTimestamp: StateFlow<Long> = _lastBackupTimestamp.asStateFlow()
 
     fun setGoogleAccountEmail(email: String?) {
@@ -108,8 +108,12 @@ class SettingsRepository(private val context: Context) {
         _autoCloudBackup.value = enabled
     }
 
+    /**
+     * Start time of the newest backup that was read back from Drive and matched. The old key
+     * "last_backup_timestamp" was also set by uploads nobody had checked, so it is not used here.
+     */
     fun setLastBackupTimestamp(timestamp: Long) {
-        prefs.edit().putLong("last_backup_timestamp", timestamp).apply()
+        prefs.edit().putLong("last_verified_backup_timestamp", timestamp).apply()
         _lastBackupTimestamp.value = timestamp
     }
 
@@ -622,6 +626,32 @@ class SettingsRepository(private val context: Context) {
 
     /** Persisted SAF tree URI of the chosen Google Drive backup folder (null = not linked). */
     fun driveTreeUri(): String? = prefs.getString("drive_tree_uri", null)
+
+    /** Links a backup folder. A different folder holds no verified backup of this phone yet. */
+    fun linkDriveFolder(uri: String) {
+        if (uri != driveTreeUri()) setLastBackupTimestamp(0L)
+        setDriveTreeUri(uri)
+        prefs.edit().putString("drive_tree_account", googleAccountEmail.value).apply()
+    }
+
+    /**
+     * Stores the chosen account. The Drive folder belongs to an account, so a folder linked under
+     * another one is unlinked: backups used to keep going to the old account's Drive while the app
+     * showed the new e-mail.
+     */
+    fun connectGoogleAccount(email: String) {
+        val folderAccount = prefs.getString("drive_tree_account", null) ?: googleAccountEmail.value
+        if (driveTreeUri() != null && folderAccount != email) {
+            setDriveTreeUri(null)
+            setLastBackupTimestamp(0L)
+        }
+        setGoogleAccountEmail(email)
+    }
+
+    /** True while a requested backup has not succeeded; survives a killed app. */
+    fun backupWanted(): Boolean = prefs.getBoolean("backup_wanted", false)
+
+    fun setBackupWanted(wanted: Boolean) = prefs.edit().putBoolean("backup_wanted", wanted).apply()
 
     fun setDriveTreeUri(uri: String?) {
         prefs.edit().apply {

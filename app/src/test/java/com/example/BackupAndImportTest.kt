@@ -140,8 +140,9 @@ class BackupAndImportTest {
         assertTrue(settingsRepository.autoCloudBackup.value)
 
         val backupResult = cloudBackupManager.performBackupNow()
-        assertTrue(backupResult.success)
-        assertTrue(settingsRepository.lastBackupTimestamp.value > 0)
+        // No Drive folder is linked, so nothing reached Drive and nothing may claim it did.
+        assertFalse(backupResult.success)
+        assertEquals(0L, settingsRepository.lastBackupTimestamp.value)
 
         // Test sign out clears auth but preserves local recordings
         cloudBackupManager.signOut()

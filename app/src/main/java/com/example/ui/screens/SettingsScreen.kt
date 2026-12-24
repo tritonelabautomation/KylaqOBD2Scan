@@ -135,7 +135,7 @@ fun SettingsScreen(
         if (res.resultCode == Activity.RESULT_OK) {
             val email = res.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)
             if (!email.isNullOrBlank()) {
-                settingsRepo.setGoogleAccountEmail(email)
+                settingsRepo.connectGoogleAccount(email)
                 Toast.makeText(
                     context,
                     "Google account chosen: $email - now pick the Drive folder for backups.",
@@ -1117,7 +1117,7 @@ fun SettingsScreen(
                             "Never"
                         }
                         Text(
-                            text = "Last synchronized: $lastBackupFormatted",
+                            text = "Last verified backup: $lastBackupFormatted",
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

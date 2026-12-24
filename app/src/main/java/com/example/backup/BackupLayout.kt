@@ -23,12 +23,16 @@ object BackupLayout {
     /** Raw log of a drive that was never finalized (see RawLogRecovery). */
     const val RAW_LOG_PREFIX = "raw_log_"
 
+    val ROUTE_SUFFIXES = listOf("_route.csv", "_route.gpx", "_route.kml")
+
     enum class Kind {
         TRIP_JSON,
         TRANSACTIONS_CSV,
         SAMPLES_CSV,
         RAW_LOG_TXT,
         BUNDLE_ZIP,
+        /** `<id>_route.csv/.gpx/.kml` - the GPS track. */
+        ROUTE,
         /** `raw_log_<id>.txt` - an unsaved drive, restored into files/raw_logs. */
         UNSAVED_RAW_LOG,
         DATA_SNAPSHOT,
@@ -46,6 +50,7 @@ object BackupLayout {
             n.endsWith("_samples.csv", ignoreCase = true) -> Kind.SAMPLES_CSV
             n.endsWith("_raw.txt", ignoreCase = true) -> Kind.RAW_LOG_TXT
             n.endsWith("_bundle.zip", ignoreCase = true) -> Kind.BUNDLE_ZIP
+            ROUTE_SUFFIXES.any { n.endsWith(it, ignoreCase = true) } -> Kind.ROUTE
             n.endsWith(".json", ignoreCase = true) -> Kind.TRIP_JSON
             else -> Kind.UNKNOWN
         }
@@ -59,6 +64,7 @@ object BackupLayout {
             Kind.SAMPLES_CSV -> stripSuffix(n, "_samples.csv")
             Kind.RAW_LOG_TXT -> stripSuffix(n, "_raw.txt")
             Kind.BUNDLE_ZIP -> stripSuffix(n, "_bundle.zip")
+            Kind.ROUTE -> stripSuffix(n, ROUTE_SUFFIXES.first { n.endsWith(it, ignoreCase = true) })
             Kind.TRIP_JSON -> stripSuffix(n, ".json")
             Kind.UNSAVED_RAW_LOG -> stripSuffix(stripPrefix(n, RAW_LOG_PREFIX), ".txt")
             Kind.DATA_SNAPSHOT, Kind.UNKNOWN -> null

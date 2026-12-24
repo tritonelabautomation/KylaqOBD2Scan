@@ -158,7 +158,13 @@ object AppDataSnapshot {
     }
 
     /** Keys that must never be restored: they describe the install, not the owner's data. */
-    private val NEVER_RESTORE = setOf("last_update_check", "last_checkin_notified")
+    private val NEVER_RESTORE = setOf(
+        "last_update_check", "last_checkin_notified",
+        // Drive link and account belong to the phone that made the backup. Restored elsewhere they
+        // pointed at the old account's folder and showed trips as backed up that were not.
+        "drive_tree_uri", "drive_tree_account", "google_account_email", "google_account_name",
+        "last_backup_timestamp", "last_verified_backup_timestamp", "backup_wanted"
+    )
 
     /** True when a key is safe to write back into a fresh install. */
     fun isRestorable(storeName: String, key: String): Boolean {

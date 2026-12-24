@@ -13,13 +13,20 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -276,7 +283,7 @@ class CloudBackupManager(
         }
 
         val email = googleId.id
-        settingsRepository.setGoogleAccountEmail(email)
+        settingsRepository.connectGoogleAccount(email)
         settingsRepository.setGoogleAccountName(googleId.displayName ?: googleId.givenName)
 
         // Firebase is optional. A build without google-services.json has no FirebaseApp and
@@ -319,167 +326,136 @@ class CloudBackupManager(
     }
 
     /**
-     * Executes backup of all local sessions to the local cloud_drive_backup folder.
-     *
-     * NOTE: This currently copies ZIPs to a local folder only. There is NO actual
-     * Google Drive API integration — no Drive.Files.create, no Drive scope, no upload.
-     * The UI claims "Google Drive" but files are stored locally. To implement real Drive sync:
-     *   1. Add Google Drive API Android library (com.google.android.gms:play-services-drive)
-     *   2. Request "https://www.googleapis.com/auth/drive.file" scope after OAuth
-     *   3. Use Drive.DriveApi.newDriveResourcesClient() to create files
-     *   4. Replace the File.copyTo() call below with Drive API upload calls.
-     *
-     * Guaranteed never to delete local files on failure.
+     * Backups and restores run here, one at a time, and not in a screen's scope: leaving the
+     * screen used to cancel the copy half way and leave an empty file on Drive.
      */
-    suspend fun performBackupNow(): BackupSyncResult = withContext(Dispatchers.IO) {
-        _isSyncing.value = true
-        _syncStatusMessage.value = "Preparing logs for Google Drive backup..."
-        try {
-            val account = settingsRepository.googleAccountEmail.value
-            if (account == null) {
-                return@withContext BackupSyncResult(
-                    success = false,
-                    message = "Please sign in with your Google account first."
-                )
-            }
-
-            // Owner 2026-09-20: "my car pool, all trips, & fuel logs everything should be backup
-            // to Google drive with the signin nothing should be lost". When a Drive folder is
-            // linked (the zero-setup chooser flow), THIS is the backup: one archive holding every
-            // trip, the raw logs, and the prefs snapshot - fuel ledger, car-pool ledger,
-            // expenses, documents, reminders, plans, settings. The local folder below remains
-            // only as the honest fallback for builds with no folder linked yet.
-            settingsRepository.driveTreeUri()?.let { tree ->
-                val name = com.example.backup.DriveBackupClient.sendBackup(
-                    context, android.net.Uri.parse(tree), recordingManager
-                )
-                val now = System.currentTimeMillis()
-                settingsRepository.setLastBackupTimestamp(now)
-                val msg = "Full backup in Google Drive: $name - all trips, raw logs, fuel ledger, " +
-                    "car pool, expenses and settings for $account."
-                _syncStatusMessage.value = msg
-                return@withContext BackupSyncResult(success = true, backedUpCount = 1, message = msg)
-            }
-
-            val recordingsDir = File(context.filesDir, "recordings")
-            val cloudFolder = File(context.filesDir, "cloud_drive_backup").apply { mkdirs() }
-
-            val sessionDirs = recordingsDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("session_") } ?: emptyList()
-            var backedUpCount = 0
-
-            for (sessionDir in sessionDirs) {
-                val sessionId = sessionDir.name.removePrefix("session_")
-                var zipFile = File(sessionDir, "${sessionId}_bundle.zip")
-                if (!zipFile.exists()) {
-                    // Re-bundle if bundle.zip missing
-                    val files = sessionDir.listFiles()?.toList() ?: emptyList()
-                    if (files.isNotEmpty()) {
-                        com.example.data.ZipExporter.createTripZip(zipFile, files)
-                    }
-                }
-                if (zipFile.exists() && zipFile.length() > 0) {
-                    val destInCloud = File(cloudFolder, "${sessionId}_bundle.zip")
-                    zipFile.copyTo(destInCloud, overwrite = true)
-                    backedUpCount++
-                }
-            }
-
-            val now = System.currentTimeMillis()
-            settingsRepository.setLastBackupTimestamp(now)
-            // FIX: Be honest about what happened. Files are NOT in Google Drive yet,
-            // they're copied to a local cloud_drive_backup folder. Real Drive upload
-            // requires the Google Drive Android API to be integrated.
-            val msg = "Backup prepared: $backedUpCount trip(s) copied to local cloud folder (Drive sync not yet enabled) for $account."
-            _syncStatusMessage.value = msg
-
-            BackupSyncResult(
-                success = true,
-                backedUpCount = backedUpCount,
-                message = msg
-            )
-        } catch (e: Exception) {
-            val err = "Backup failed: ${e.localizedMessage ?: e.message}"
-            _syncStatusMessage.value = err
-            BackupSyncResult(
-                success = false,
-                message = err
-            )
-        } finally {
-            _isSyncing.value = false
-        }
-    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val oneAtATime = Mutex()
+    private var waiting: Job? = null
 
     /**
-     * Restores all backups from Google Drive storage into local trips & database.
+     * Automatic backup after a trip or an edit. Several requests close together become one
+     * backup. While a drive is recorded nothing is uploaded; stopping it asks again.
      */
-    suspend fun restoreFromCloud(): BackupSyncResult = withContext(Dispatchers.IO) {
+    @Synchronized
+    fun requestBackup(delayMs: Long = REQUEST_DELAY_MS) {
+        if (settingsRepository.driveTreeUri() == null) return
+        settingsRepository.setBackupWanted(true)
+        waiting?.cancel()
+        waiting = scope.launch {
+            delay(delayMs)
+            // Own coroutine: a later request may cancel the waiting, never a running upload.
+            this@CloudBackupManager.scope.launch {
+                if (!settingsRepository.backupWanted() || recordingManager.isRecording.value) return@launch
+                val result = runBackup(automatic = true) ?: return@launch
+                if (!result.success || settingsRepository.backupShowNotification.value) {
+                    notifySync(result.message, result.success)
+                }
+            }
+        }
+    }
+
+    /** App start: settle uploads that were cut off, and repeat a backup that never succeeded. */
+    fun onAppStart() {
+        scope.launch {
+            val tree = settingsRepository.driveTreeUri() ?: return@launch
+            if (!DriveBackupClient.hasPersistedPermission(context, android.net.Uri.parse(tree))) {
+                // Link copied from another phone, or access withdrawn: nothing here is backed up.
+                settingsRepository.setLastBackupTimestamp(0L)
+                return@launch
+            }
+            oneAtATime.withLock { settleEarlierUploads(tree) }
+            // 0 = no backup was ever verified, e.g. right after the update that added the check.
+            if (settingsRepository.backupWanted() || settingsRepository.lastBackupTimestamp.value == 0L) requestBackup()
+        }
+    }
+
+    private suspend fun settleEarlierUploads(tree: String) {
+        val confirmed = DriveBackupClient.recheck(context, tree) ?: return
+        if (confirmed > settingsRepository.lastBackupTimestamp.value) settingsRepository.setLastBackupTimestamp(confirmed)
+    }
+
+    /** Full backup into the linked Drive folder, verified by reading it back. */
+    suspend fun performBackupNow(): BackupSyncResult =
+        scope.async { runBackup(automatic = false)!! }.await()
+
+    /** @return null when an automatic backup is not useful (empty phone, folder already has backups). */
+    private suspend fun runBackup(automatic: Boolean): BackupSyncResult? = oneAtATime.withLock {
         _isSyncing.value = true
-        _syncStatusMessage.value = "Fetching trip archives from Google Drive..."
         try {
-            val account = settingsRepository.googleAccountEmail.value
-            if (account == null) {
-                return@withContext BackupSyncResult(
-                    success = false,
-                    message = "Please sign in with Google to restore backups."
+            val tree = settingsRepository.driveTreeUri()
+                ?: return@withLock finish(false, "Nothing was backed up: no Google Drive folder is linked. Pick a folder first.")
+            val treeUri = android.net.Uri.parse(tree)
+            settleEarlierUploads(tree)
+            // A new phone before its restore: an empty backup would become the newest one.
+            if (automatic && phoneHasNoTrips() && DriveBackupClient.listBackups(context, treeUri).isNotEmpty()) {
+                settingsRepository.setBackupWanted(false)
+                return@withLock null
+            }
+            if (automatic && !settingsRepository.backupWanted()) return@withLock null
+            _syncStatusMessage.value = "Backing up to Google Drive..."
+            val startedMs = System.currentTimeMillis()
+            settingsRepository.setBackupWanted(false)
+            val sent = try {
+                DriveBackupClient.sendBackup(context, treeUri, recordingManager)
+            } catch (e: Exception) {
+                settingsRepository.setBackupWanted(true)
+                return@withLock finish(false, "Backup failed: ${e.localizedMessage ?: e.message}. Nothing on the phone was changed.")
+            }
+            if (!sent.verified) {
+                settingsRepository.setBackupWanted(true)
+                return@withLock finish(
+                    false,
+                    "Backup ${sent.name} was sent, but Drive did not return the same data yet. It is NOT verified; the app checks it again later."
                 )
             }
-
-            settingsRepository.driveTreeUri()?.let { tree ->
-                val treeUri = android.net.Uri.parse(tree)
-                val backups = com.example.backup.DriveBackupClient.listBackups(context, treeUri)
-                if (backups.isNotEmpty()) {
-                    val newest = backups.first()
-                    val res = com.example.backup.DriveBackupClient.restoreBackup(context, newest.uri, recordingManager)
-                    val msg = "Restore completed from Drive (${newest.name}): $res"
-                    _syncStatusMessage.value = msg
-                    return@withContext BackupSyncResult(
-                        success = true,
-                        restoredCount = 1,
-                        message = msg
-                    )
-                }
-            }
-
-            val cloudFolder = File(context.filesDir, "cloud_drive_backup")
-            val backupZips = cloudFolder.listFiles()?.filter { it.name.endsWith(".zip", ignoreCase = true) } ?: emptyList()
-
-            if (backupZips.isEmpty()) {
-                val msg = "No cloud backup archives found for $account."
-                _syncStatusMessage.value = msg
-                return@withContext BackupSyncResult(
-                    success = true,
-                    restoredCount = 0,
-                    message = msg
-                )
-            }
-
-            var restoredCount = 0
-            for (zipFile in backupZips) {
-                val uri = android.net.Uri.fromFile(zipFile)
-                val res = recordingManager.importZipFile(uri)
-                if (res.success) {
-                    restoredCount++
-                }
-            }
-
-            val msg = "Restore completed! $restoredCount trip(s) restored from Google Drive."
-            _syncStatusMessage.value = msg
-            BackupSyncResult(
-                success = true,
-                restoredCount = restoredCount,
-                message = msg
-            )
-        } catch (e: Exception) {
-            val err = "Restore failed: ${e.localizedMessage ?: e.message}"
-            _syncStatusMessage.value = err
-            BackupSyncResult(
-                success = false,
-                message = err
+            // The folder may have been changed while this upload was running.
+            if (settingsRepository.driveTreeUri() == tree) settingsRepository.setLastBackupTimestamp(startedMs)
+            finish(
+                true,
+                "Backup verified: ${sent.trips} trip(s), ${sizeText(sent.sizeBytes)}, size and SHA-256 match (${sent.name}).",
+                sent.trips
             )
         } finally {
             _isSyncing.value = false
         }
     }
+
+    private fun finish(success: Boolean, message: String, trips: Int = 0): BackupSyncResult {
+        _syncStatusMessage.value = message
+        return BackupSyncResult(success = success, backedUpCount = trips, message = message)
+    }
+
+    fun phoneHasNoTrips(): Boolean =
+        recordingManager.recordingsDir.listFiles().orEmpty().none { it.isDirectory && it.name.startsWith("session_") }
+
+    /** Restores the newest backup that is not an empty file. */
+    suspend fun restoreFromCloud(): BackupSyncResult {
+        val tree = settingsRepository.driveTreeUri()
+            ?: return finish(false, "No Google Drive folder is linked. Pick the folder that holds your backups.")
+        val newest = withContext(Dispatchers.IO) {
+            DriveBackupClient.listBackups(context, android.net.Uri.parse(tree)).firstOrNull { it.sizeBytes > 0 }
+        } ?: return finish(false, "No usable backup was found in the linked Drive folder.")
+        return restore(newest)
+    }
+
+    /** Restores one backup. Runs in the queue, so it never overlaps an upload. */
+    suspend fun restore(file: DriveBackupClient.BackupFile): BackupSyncResult = scope.async {
+        oneAtATime.withLock {
+            _isSyncing.value = true
+            _syncStatusMessage.value = "Restoring ${file.name}..."
+            try {
+                val res = recordingManager.importZipFile(file.uri)
+                val msg = (if (res.success) "Restore finished: " else "Restore failed: ") + res.message
+                _syncStatusMessage.value = msg
+                BackupSyncResult(success = res.success, restoredCount = if (res.success) 1 else 0, message = msg)
+            } catch (e: Exception) {
+                finish(false, "Restore failed: ${e.localizedMessage ?: e.message}")
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }.await()
 
     /**
      * Triggers automatic background backup if enabled and user is logged in.
@@ -493,9 +469,6 @@ class CloudBackupManager(
             if (age < 20L * 60 * 60 * 1000) return
         }
         val result = performBackupNow()
-        if (result.success) {
-            settingsRepository.setLastBackupTimestamp(System.currentTimeMillis())
-        }
         if (settingsRepository.backupShowNotification.value) {
             notifySync(result.message, result.success)
         }
@@ -519,6 +492,7 @@ class CloudBackupManager(
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
             .setContentTitle(if (success) "Drive backup complete" else "Drive backup problem")
             .setContentText(message)
+            .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(message))
             .setSilent(true)
             .build()
         nm.notify(NOTIFICATION_BACKUP_ID, notification)
@@ -538,6 +512,13 @@ class CloudBackupManager(
 
         /** Account type the system chooser lists: the Google accounts on the phone. */
         const val GOOGLE_ACCOUNT_TYPE = "com.google"
+
+        /** Lets several edits in a row become one upload. */
+        private const val REQUEST_DELAY_MS = 20_000L
+
+        fun sizeText(bytes: Long): String =
+            if (bytes < 1024 * 1024) "${bytes / 1024} KB"
+            else String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
 
         private const val CHANNEL_BACKUP = "backup_sync"
         private const val NOTIFICATION_BACKUP_ID = 9002
