@@ -215,7 +215,7 @@ class CrashJournalDurabilityTest {
             speedKmh = 80.0,
             engineLoadPct = 43.14,
             coolantC = 89.0,
-            fuelRateLh = 5.432,
+            fuelRateGs = 5.432,
             voltageV = 13.812,
             fuelPressureRaw = "02 00 00 05 91 28",
             altitudeM = 512.5
@@ -232,7 +232,7 @@ class CrashJournalDurabilityTest {
         assertEquals(80.0, r.speedKmh!!, 0.05)
         assertEquals(43.14, r.engineLoadPct!!, 0.005)
         assertEquals(89.0, r.coolantC!!, 0.05)
-        assertEquals(5.432, r.fuelRateLh!!, 0.0005)
+        assertEquals(5.432, r.fuelRateGs!!, 0.0005)
         assertEquals(13.812, r.voltageV!!, 0.0005)
         assertEquals("02 00 00 05 91 28", r.fuelPressureRaw)
         assertEquals(512.5, r.altitudeM!!, 0.05)

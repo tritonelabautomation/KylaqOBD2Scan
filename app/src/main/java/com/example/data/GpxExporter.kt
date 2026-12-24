@@ -105,7 +105,7 @@ object GpxExporter {
      */
     fun saveGpxFile(destFile: File, tripName: String, points: List<GpsRoutePoint>): File {
         destFile.parentFile?.mkdirs()
-        destFile.writeText(exportToGpx(tripName, points))
+        AtomicFiles.write(destFile) { it.writeText(exportToGpx(tripName, points)) }
         return destFile
     }
 
@@ -114,7 +114,7 @@ object GpxExporter {
      */
     fun saveKmlFile(destFile: File, tripName: String, points: List<GpsRoutePoint>): File {
         destFile.parentFile?.mkdirs()
-        destFile.writeText(exportToKml(tripName, points))
+        AtomicFiles.write(destFile) { it.writeText(exportToKml(tripName, points)) }
         return destFile
     }
 

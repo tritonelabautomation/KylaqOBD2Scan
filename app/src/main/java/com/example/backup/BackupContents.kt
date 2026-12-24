@@ -18,6 +18,7 @@ object BackupContents {
         val journalPrefix = File(recordingsDir, "journal").path + File.separator
         val trips = recordingsDir.walkTopDown()
             .filter { it.isFile && !it.path.startsWith(journalPrefix) }
+            .filterNot { it.name.endsWith(com.example.data.AtomicFiles.TEMP_SUFFIX) }
             .filterNot { isRedundantBundle(it) }
             .toList()
         val rawLogs = rawLogsDir.listFiles().orEmpty()

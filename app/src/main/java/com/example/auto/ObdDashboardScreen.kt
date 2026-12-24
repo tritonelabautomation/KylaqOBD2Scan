@@ -254,7 +254,7 @@ class ObdDashboardScreen(carContext: CarContext) : Screen(carContext) {
             paneBuilder.addRow(
                 Row.Builder()
                     .setTitle("Fuel ${value("015E")}")
-                    .addText("Instant ${economy.instantKmLDisplay} km/L")
+                    .addText("Instant ${economy.instantKmLDisplay}")
                     .build()
             )
             paneBuilder.addRow(

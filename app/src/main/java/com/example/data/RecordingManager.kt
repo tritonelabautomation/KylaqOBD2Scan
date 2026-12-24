@@ -167,7 +167,7 @@ class RecordingManager(
                 "05" -> base.copy(coolantC = tx.decodedValue)
                 "0F" -> base.copy(iatC = tx.decodedValue)
                 "46" -> base.copy(ambientC = tx.decodedValue)
-                "9D" -> base.copy(fuelRateLh = tx.decodedValue)
+                "9D" -> base.copy(fuelRateGs = tx.decodedValue)
                 "62" -> base.copy(engineTorquePct = tx.decodedValue)
                 "42" -> base.copy(voltageV = tx.decodedValue)
                 "6D" -> base.copy(fuelPressureRaw = tx.rawPayload)
@@ -187,7 +187,7 @@ class RecordingManager(
             "05" -> "coolantC"
             "0F" -> "iatC"
             "46" -> "ambientC"
-            "9D" -> "fuelRateLh"
+            "9D" -> "fuelRateGs"
             "62" -> "engineTorquePct"
             "42" -> "voltageV"
             "6D" -> "fuelPressureRaw"
@@ -659,7 +659,7 @@ class RecordingManager(
         val destRawLog = if (rawLogFile != null && rawLogFile.exists()) {
             runCatching {
                 val dest = File(sessionDir, "${sessionId}_raw.txt")
-                rawLogFile.copyTo(dest, overwrite = true)
+                AtomicFiles.write(dest) { rawLogFile.copyTo(it, overwrite = true) }
                 dest
             }.getOrNull()
         } else null
@@ -671,7 +671,7 @@ class RecordingManager(
             val pts = GpxExporter.readRoutePointsFromCsv(journalRoute)
             if (pts.isNotEmpty()) {
                 runCatching {
-                    journalRoute.copyTo(destRouteFile, overwrite = true)
+                    AtomicFiles.write(destRouteFile) { journalRoute.copyTo(it, overwrite = true) }
                     GpxExporter.saveGpxFile(gpxFile, metadataForFiles.sessionName, pts)
                     GpxExporter.saveKmlFile(kmlFile, metadataForFiles.sessionName, pts)
                     listOf(destRouteFile, gpxFile, kmlFile)
@@ -1043,7 +1043,7 @@ class RecordingManager(
                 addEntity("0104", "Engine Load", smp.engineLoadPct, "%")
                 addEntity("0105", "Engine Coolant Temperature", smp.coolantC, "°C")
                 addEntity("0142", "Control Module Voltage", smp.voltageV, "V")
-                addEntity("015E", "Engine Fuel Rate", smp.fuelRateLh, "L/h")
+                addEntity("019D", "Engine Fuel Rate (Mass)", smp.fuelRateGs, "g/s")
                 addEntity("0162", "Actual Engine - Percent Torque", smp.engineTorquePct, "%")
             }
             if (entities.isNotEmpty()) {
@@ -1851,7 +1851,7 @@ class RecordingManager(
                     speedKmh = curSpeed,
                     voltageV = if (acState.equals("ON", ignoreCase = true)) 13.6 else 14.1,
                     coolantC = 90.0,
-                    fuelRateLh = (fuelRateMassGps / 810.0) * 3600.0
+                    fuelRateGs = fuelRateMassGps
                 )
             )
         }

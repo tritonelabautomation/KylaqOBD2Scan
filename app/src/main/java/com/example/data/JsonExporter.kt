@@ -48,8 +48,8 @@ object JsonExporter {
         // STREAMING: previous built JSONArray of 59k objects + toString(2) = >100MB string → OOM at 256MB heap
         // Owner crash 2026-09-21 09:22 IST OOM + 17:45 IST ENOENT (file not created because OOM aborted).
         // Now write one tx at a time, peak = one JSONObject.
-        try {
-            file.bufferedWriter().use { writer ->
+        AtomicFiles.write(file) { temp ->
+            temp.bufferedWriter().use { writer ->
                 writer.write("{\n")
                 writer.write("  \"sessionMetadata\": ")
                 writer.write(metaObj.toString(2))
@@ -89,9 +89,6 @@ object JsonExporter {
                 }
                 writer.write("  ]\n}\n")
             }
-        } catch (e: Exception) {
-            runCatching { file.delete() }
-            throw e
         }
     }
 

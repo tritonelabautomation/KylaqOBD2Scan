@@ -725,7 +725,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 com.example.data.CsvExporter.readSamplesFromCsv(sFile).forEach { s ->
                     val t = com.example.data.RecordTime.parseMillis(s.timestampUtc) ?: s.timestampMonotonic
                     s.speedKmh?.let { points.add(com.example.analysis.TripFuelSummary.SamplePoint("010D", t, it)) }
-                    s.fuelRateLh?.let { points.add(com.example.analysis.TripFuelSummary.SamplePoint("015E", t, it)) }
+                    s.fuelRateGs?.let { points.add(com.example.analysis.TripFuelSummary.SamplePoint("019D", t, it)) }
                     s.rpm?.let { points.add(com.example.analysis.TripFuelSummary.SamplePoint("010C", t, it)) }
                     s.voltageV?.let { points.add(com.example.analysis.TripFuelSummary.SamplePoint("0142", t, it)) }
                     s.coolantC?.let { points.add(com.example.analysis.TripFuelSummary.SamplePoint("0105", t, it)) }

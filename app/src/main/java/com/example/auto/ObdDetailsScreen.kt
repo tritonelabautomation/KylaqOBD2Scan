@@ -233,7 +233,7 @@ class ObdDetailsScreen(carContext: CarContext) : Screen(carContext) {
     private fun economyRow(): Row = Row.Builder()
         .setTitle("Average ${format(trip.averageKmL)} km/L")
         .addText(
-            "Avg speed ${format(trip.averageSpeedKmh)} km/h \u2022 smoothed ${economy.smoothedKmLDisplay} km/L"
+            "Avg speed ${format(trip.averageSpeedKmh)} km/h \u2022 smoothed ${economy.smoothedKmLDisplay}"
         )
         .build()
 

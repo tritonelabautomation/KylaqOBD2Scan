@@ -99,7 +99,8 @@ data class SynchronizedSample(
     val coolantC: Double? = null,
     val iatC: Double? = null,
     val ambientC: Double? = null,
-    val fuelRateLh: Double? = null,
+    /** Mass flow of PID 019D in g/s, as the ECU reports it. Not L/h. */
+    val fuelRateGs: Double? = null,
     val engineTorquePct: Double? = null,
     val voltageV: Double? = null,
     val fuelPressureRaw: String? = null,

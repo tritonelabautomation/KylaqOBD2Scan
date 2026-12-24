@@ -267,7 +267,22 @@ object TripFuelSummary {
         val duration = (lastTs - firstTs).coerceAtLeast(0L) / 1000L
         val averageSpeed = if (duration > 0) distanceKm / duration * 3600.0 else 0.0
         val movingAverage = if (movingSeconds > 0) speedTimeIntegral / movingSeconds else 0.0
-        val kmL = if (fuelLiters > 0.05 && distanceKm > 0.05) distanceKm / fuelLiters else null
+        // The odometer keeps counting while the adapter is disconnected, the fuel rate does not.
+        // km/L therefore uses only the part of the drive that has both.
+        var kmWithFuel = distanceKm
+        var fuelWithKm = fuelLiters
+        if (odoDistanceUsed && odoSeries.size > 2) {
+            for (i in 1 until fuelSeries.size) {
+                val (t0, rate) = fuelSeries[i - 1]
+                val t1 = fuelSeries[i].first
+                if (t1 - t0 <= MAX_GAP_MS) continue
+                val before = odoSeries.lastOrNull { it.first <= t0 } ?: odoSeries.first()
+                val after = odoSeries.firstOrNull { it.first >= t1 } ?: odoSeries.last()
+                kmWithFuel -= (after.second - before.second).coerceAtLeast(0.0)
+                fuelWithKm -= rate * MAX_GAP_MS / 3_600_000.0
+            }
+        }
+        val kmL = if (fuelWithKm > 0.05 && kmWithFuel > 0.05) kmWithFuel / fuelWithKm else null
 
         val levelSeries = (byPid["012F"] ?: byPid["2F"] ?: emptyList())
             .mapNotNull { p -> p.value?.let { p.timestampMs to it } }

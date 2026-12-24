@@ -19,10 +19,15 @@ object CsvExporter {
         "session_id,timestamp_utc,timestamp_monotonic_ms,direction,can_id,request_hex," +
             "response_hex,service,pid,parameter,raw_payload,decoded_value,unit,status,error"
 
-    /** altitude_m appended last (owner 2026-09-15) so existing column order stays stable. */
+    /**
+     * altitude_m appended last (owner 2026-09-15) so existing column order stays stable.
+     *
+     * fuel_rate_g_s was called fuel_rate_L_h until 1.0.969, but always held the g/s of PID 019D.
+     * Only the name changed: old and new files carry the same numbers.
+     */
     const val SAMPLES_HEADER =
         "timestamp_utc,RPM,speed_kmh,engine_load_pct,MAP_kPa,throttle_pct,accelerator_pct," +
-            "coolant_C,IAT_C,ambient_C,fuel_rate_L_h,engine_torque_pct,voltage_V," +
+            "coolant_C,IAT_C,ambient_C,fuel_rate_g_s,engine_torque_pct,voltage_V," +
             "fuel_pressure_raw,boost_pressure_raw,altitude_m"
 
     /**
@@ -66,7 +71,7 @@ object CsvExporter {
         s.coolantC?.let { String.format(Locale.US, "%.1f", it) } ?: "",
         s.iatC?.let { String.format(Locale.US, "%.1f", it) } ?: "",
         s.ambientC?.let { String.format(Locale.US, "%.1f", it) } ?: "",
-        s.fuelRateLh?.let { String.format(Locale.US, "%.3f", it) } ?: "",
+        s.fuelRateGs?.let { String.format(Locale.US, "%.3f", it) } ?: "",
         s.engineTorquePct?.let { String.format(Locale.US, "%.1f", it) } ?: "",
         s.voltageV?.let { String.format(Locale.US, "%.3f", it) } ?: "",
         escapeCsv(s.fuelPressureRaw ?: ""),
@@ -85,12 +90,13 @@ object CsvExporter {
         metadata: RecordingMetadata,
         transactions: List<TransactionRecord>
     ) {
-        file.parentFile?.mkdirs()
-        FileWriter(file).use { writer ->
-            // Header row
-            writer.append(TRANSACTIONS_HEADER).append("\n")
-            for (tx in transactions) {
-                writer.append(transactionRow(metadata.sessionId, tx)).append("\n")
+        AtomicFiles.write(file) { temp ->
+            FileWriter(temp).use { writer ->
+                // Header row
+                writer.append(TRANSACTIONS_HEADER).append("\n")
+                for (tx in transactions) {
+                    writer.append(transactionRow(metadata.sessionId, tx)).append("\n")
+                }
             }
         }
     }
@@ -99,21 +105,22 @@ object CsvExporter {
      * Exports synchronized telemetry samples to CSV format.
      * Columns:
      * timestamp_utc, RPM, speed_kmh, engine_load_pct, MAP_kPa, throttle_pct, accelerator_pct,
-     * coolant_C, IAT_C, ambient_C, fuel_rate_L_h, engine_torque_pct, voltage_V, fuel_pressure_raw, boost_pressure_raw
+     * coolant_C, IAT_C, ambient_C, fuel_rate_g_s, engine_torque_pct, voltage_V, fuel_pressure_raw, boost_pressure_raw
      */
     fun exportSynchronizedSamplesToCsv(
         file: File,
         samples: List<SynchronizedSample>
     ) {
-        file.parentFile?.mkdirs()
-        FileWriter(file).use { writer ->
-            // Header row
-            // altitude_m appended last (owner 2026-09-15): existing column order stays stable
-            // for anything that already reads these files, and a blank cell means "no GPS
-            // altitude for this sample" rather than 0 m.
-            writer.append(SAMPLES_HEADER).append("\n")
-            for (sample in samples) {
-                writer.append(sampleRow(sample)).append("\n")
+        AtomicFiles.write(file) { temp ->
+            FileWriter(temp).use { writer ->
+                // Header row
+                // altitude_m appended last (owner 2026-09-15): existing column order stays stable
+                // for anything that already reads these files, and a blank cell means "no GPS
+                // altitude for this sample" rather than 0 m.
+                writer.append(SAMPLES_HEADER).append("\n")
+                for (sample in samples) {
+                    writer.append(sampleRow(sample)).append("\n")
+                }
             }
         }
     }
@@ -253,9 +260,14 @@ object CsvExporter {
         runCatching {
             file.useLines { linesSequence ->
                 var isHeader = true
+                // Hand-entered trips are the one case where the old column really held L/h.
+                var toGs = 1.0
                 for (rawLine in linesSequence) {
                     if (isHeader) {
                         isHeader = false
+                        if (file.name.startsWith("manual_") && "fuel_rate_L_h" in rawLine) {
+                            toGs = com.example.engine.PowertrainModel.FUEL_DENSITY_G_PER_L / 3600.0
+                        }
                         continue
                     }
                     val line = rawLine.trim()
@@ -276,7 +288,7 @@ object CsvExporter {
                             coolantC = p[7].toDoubleOrNull(),
                             iatC = p[8].toDoubleOrNull(),
                             ambientC = p[9].toDoubleOrNull(),
-                            fuelRateLh = p[10].toDoubleOrNull(),
+                            fuelRateGs = p[10].toDoubleOrNull()?.let { it * toGs },
                             engineTorquePct = p[11].toDoubleOrNull(),
                             voltageV = p[12].toDoubleOrNull(),
                             fuelPressureRaw = p[13].ifBlank { null },
