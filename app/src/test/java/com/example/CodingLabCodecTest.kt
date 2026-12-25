@@ -63,13 +63,6 @@ class CodingLabCodecTest {
     }
 
     @Test
-    fun `sweep headers follow VAG convention`() {
-        assertEquals(8, CodingLabCodec.SWEEP_HEADERS.size)
-        assertEquals("7E0", CodingLabCodec.SWEEP_HEADERS.first())
-        assertEquals("7E7", CodingLabCodec.SWEEP_HEADERS.last())
-    }
-
-    @Test
     fun `hexToAscii decodes VIN and masks non-printables`() {
         val vin = "4D4F44454C56494E313233" // "MODELVIN123"
         assertEquals("MODELVIN123", CodingLabCodec.hexToAscii(vin))

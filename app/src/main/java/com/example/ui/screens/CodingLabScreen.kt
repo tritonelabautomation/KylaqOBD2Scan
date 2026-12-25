@@ -246,7 +246,7 @@ fun CodingLabScreen(
                 },
                 enabled = !busy && !isUdsScanning,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text(if (busy) "SCANNING MODULES..." else "SCAN ALL ECUs (0x22 F190 VIN sweep)") }
+            ) { Text(if (busy) "SCANNING MODULES..." else "FIND CONTROL UNITS (READ ONLY)") }
             sweep?.let { hits ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

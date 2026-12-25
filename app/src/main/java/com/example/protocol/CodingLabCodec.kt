@@ -87,9 +87,6 @@ object CodingLabCodec {
         return "SILENT"
     }
 
-    /** Headers swept by the lab, in VAG-conventional order. */
-    val SWEEP_HEADERS = listOf("7E0", "7E1", "7E2", "7E3", "7E4", "7E5", "7E6", "7E7")
-
     /** Complete multi-ECU headers across powertrain, chassis, body, safety and infotainment. */
     val ALL_MODULE_HEADERS = listOf("7E0", "7E1", "710", "711", "713", "714", "715", "716", "740")
 

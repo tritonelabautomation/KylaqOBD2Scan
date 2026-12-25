@@ -2786,46 +2786,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     data class SweepHit(val header: String, val kind: String, val detail: String)
 
-    /** Passive 0x22 F190 sweep across the conventional UDS headers - discovers which modules answer. */
+    /** Asks the known MQB addresses which control units answer. Read-only, and only while standing. */
     suspend fun codingLabSweep(): List<SweepHit> {
         val transport = bluetoothManager.currentTransport()
             ?: return listOf(SweepHit("--", "NO_ADAPTER", "Connect the ELM327 adapter first."))
-        val out = mutableListOf<SweepHit>()
-        for (h in com.example.protocol.CodingLabCodec.SWEEP_HEADERS) {
-            val expectedRx = com.example.model.KylaqProtocolProfile.getExpectedRxId(h)
-            transport.sendCommand("ATSH $h", 900L)
-            if (expectedRx != null && !h.startsWith("7E")) {
-                val craResp = transport.sendCommand("ATCRA $expectedRx", 900L)
-                if (craResp.rawText.contains("?") || craResp.status != com.example.model.ResponseStatus.OK) {
-                    transport.sendCommand("ATCM 700", 900L)
-                    transport.sendCommand("ATCF 700", 900L)
-                }
-            } else {
-                val resetResp = transport.sendCommand("ATCRA", 900L)
-                transport.sendCommand("ATAR", 900L)
-                if (resetResp.rawText.contains("?") || resetResp.status != com.example.model.ResponseStatus.OK) {
-                    transport.sendCommand("ATCM 000", 900L)
-                    transport.sendCommand("ATCF 000", 900L)
-                }
-            }
-            val r = transport.sendCommand("22 F1 90", 2000L)
-            val raw = r.rawText.ifBlank { r.lines.joinToString(" ") }
-            when (val kind = com.example.protocol.CodingLabCodec.classifyResponse(raw, "F190")) {
-                "POSITIVE" -> {
-                    val payload = com.example.protocol.CodingLabCodec.decodePositive(r.lines, "F190")
-                        .ifBlank { com.example.protocol.CodingLabCodec.decodePositive(listOf(raw), "F190") }
-                    out.add(SweepHit(h, kind, com.example.protocol.CodingLabCodec.hexToAscii(payload)))
-                }
-                else -> if (kind.startsWith("NRC")) {
-                    out.add(SweepHit(h, kind, com.example.protocol.CodingLabCodec.nrcName(kind.removePrefix("NRC:"))))
-                }
-            }
+        if ((liveNumericMap.value["010D"] ?: 0.0) > 0.0) {
+            return listOf(SweepHit("--", "DRIVING", "Only while the car is standing, so the recording of the drive is not slowed down."))
         }
-        transport.sendCommand("ATSH 7E0", 900L)
-        transport.sendCommand("ATAR", 900L)
-        transport.sendCommand("ATCRA", 900L)
-        if (out.isEmpty()) out.add(SweepHit("--", "SILENT", "No module answered on any header (adapter asleep or car off)."))
-        return out
+        val found = com.example.protocol.ModuleFinder.find { header, rxId, command ->
+            obdScheduler.askEcu(transport, header, rxId, command, 2000L).lines
+        }
+        val silent = found.filter { !it.answered }.joinToString { it.module.name }
+        return found.filter { it.answered }.map { SweepHit(it.module.header, "POSITIVE", "${it.module.name}: ${it.detail}") } +
+            listOfNotNull(silent.takeIf { it.isNotEmpty() }?.let { SweepHit("--", "SILENT", "No answer: $it") })
     }
 
     fun triggerCloudBackupIfEnabled() {
