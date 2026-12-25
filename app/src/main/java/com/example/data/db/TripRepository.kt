@@ -53,6 +53,14 @@ class TripRepository(context: Context) {
         check(parentId != childId) { "A trip cannot contain itself" }
         check(tripDao.linkChildren(listOf(childId), parentId) == 1) { "Leg is unavailable or already archived" }
     }
+    /** Hides the trip for [com.example.data.DeletedTrips.KEEP_DAYS] days. False = this trip can't be kept that way. */
+    suspend fun markDeleted(tripId: String, nowMs: Long): Boolean = withContext(Dispatchers.IO) {
+        tripDao.markDeleted(tripId, com.example.data.DeletedTrips.mark(nowMs)) == 1
+    }
+    suspend fun restoreDeleted(tripId: String): Boolean = withContext(Dispatchers.IO) { tripDao.restoreDeleted(tripId) == 1 }
+    suspend fun expiredTripIds(nowMs: Long): List<String> = withContext(Dispatchers.IO) {
+        tripDao.getAllTripsIncludingChildren().filter { com.example.data.DeletedTrips.expired(it.mergedIntoId, nowMs) }.map { it.id }
+    }
     suspend fun restoreArchivedLeg(parentId: String, childId: String) = db.withTransaction {
         check(tripDao.releaseChild(parentId, childId) == 1) { "Archived leg is no longer linked to that trip" }
     }

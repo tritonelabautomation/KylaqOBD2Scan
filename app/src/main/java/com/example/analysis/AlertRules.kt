@@ -32,7 +32,7 @@ object AlertRules {
             )
         }
         v["0142"]?.let { u ->
-            if (u <= t.voltageLowV) out += Alert(
+            if (u <= t.voltageLowV && LiveStatus.engineRunning(v["010C"])) out += Alert(
                 "voltage-low",
                 "System voltage %.1f V with the engine running - charging system suspect."
                     .format(java.util.Locale.US, u)

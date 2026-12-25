@@ -401,12 +401,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val transport = activeTransport ?: return
         if (!transport.isConnected) return
         viewModelScope.launch {
-            val r41 = transport.sendCommand("0141", 3000L)
-            val r01 = transport.sendCommand("0101", 3000L)
-            val cycle = r41.lines.firstOrNull()
-                ?.let { com.example.analysis.ReadinessMonitors.fromResponseLine(it, "41") }
-            val since = r01.lines.firstOrNull()
-                ?.let { com.example.analysis.ReadinessMonitors.fromResponseLine(it, "01") }
+            val r41 = obdScheduler.askEcu(transport, "7E0", "7E8", "0141", 3000L)
+            val r01 = obdScheduler.askEcu(transport, "7E0", "7E8", "0101", 3000L)
+            val cycle = com.example.analysis.ReadinessMonitors.fromResponse(r41.lines, 0x41)
+            val since = com.example.analysis.ReadinessMonitors.fromResponse(r01.lines, 0x01)
             _readinessReport.value = ReadinessReport(
                 cycle = cycle,
                 sinceCleared = since,
@@ -889,8 +887,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     val catalogRepository = AppContainer.catalogRepository
 
-    var activeTransport: ElmTransport? = null
-        private set
+    /** The open adapter link, whoever opened it: this screen, the automatic connection or Android Auto. */
+    val activeTransport: ElmTransport? get() = bluetoothManager.currentTransport()
 
     val connectionState: StateFlow<ConnectionState> = bluetoothManager.connectionState
     val connectedDeviceName: StateFlow<String?> = bluetoothManager.connectedDeviceName
@@ -1007,8 +1005,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             // Set header to 7E0 for Mode 09 query so Engine ECU 7E8 responds with VIN
-            transport.sendCommand("ATSH 7E0", 1000L)
-            val resp = transport.sendCommand("0902", 3000L)
+            val resp = obdScheduler.askEcu(transport, "7E0", "7E8", "0902", 3000L)
 
             if (resp.status != com.example.model.ResponseStatus.OK || resp.lines.isEmpty()) {
                 val fallback = settingsRepository.savedVin.value
@@ -1259,6 +1256,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val currentSessionMetadata: StateFlow<RecordingMetadata?> = recordingManager.currentSessionMetadata
     val currentTransactions: StateFlow<List<TransactionRecord>> = recordingManager.currentTransactions
     val savedRecordings: StateFlow<List<SavedRecording>> = recordingManager.savedRecordings
+
+    /** The saved trips without the recently deleted ones. */
+    val shownRecordings: StateFlow<List<SavedRecording>> = kotlinx.coroutines.flow.combine(
+        recordingManager.savedRecordings, recordingManager.tripRepository.allTripsIncludingChildrenFlow
+    ) { saved, rows ->
+        val deleted = rows.filter { com.example.data.DeletedTrips.deletedAt(it.mergedIntoId) != null }.map { it.id }.toSet()
+        saved.filter { it.metadata.sessionId !in deleted }
+    }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // CRITICAL FIX: Added activeVehicleId for proper DTC association
     private val _activeVehicleId = MutableStateFlow<String?>(null)
@@ -1576,7 +1581,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rawLogListener = rawLogManager
             )
             if (success && transport != null) {
-                activeTransport = transport
                 fetchAdapterInfo(transport)
                 performDashboardBootstrap(transport)
                 obdScheduler.startPolling(viewModelScope, transport)
@@ -1676,7 +1680,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rawLogListener = rawLogManager
             )
             if (success) {
-                activeTransport = transport
                 fetchAdapterInfo(transport)
                 performDashboardBootstrap(transport)
                 obdScheduler.startPolling(viewModelScope, transport)
@@ -1692,7 +1695,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _adapterHardwareClassification.value = null
             _adapterFirmware.value = null
             _adapterVoltage.value = null
-            activeTransport = null
         }
     }
 
@@ -1901,41 +1903,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
 
-    fun fetchActiveDtcs() {
-        val transport = activeTransport ?: return
-        if (!transport.isConnected) return
-        
-        viewModelScope.launch {
-            // VW TP 2.0 (2026-09-14 cross-validation: Car Scanner's "Send Open session
-            // request before DTC operations", enabled by default for VAG cars): open a
-            // UDS extended diagnostic session first. Refusal (0x7F / NO DATA) is
-            // tolerated - default-session reads still work on many ECUs.
-            val sessResp = transport.sendCommand("10 03", 2000L)
-            android.util.Log.i("OBDLogger/DTC", "UDS 10 03 open session -> ${sessResp.rawText.trim()}")
-            val resp = transport.sendCommand("03", 5000L)
-            val isoTp = com.example.protocol.IsoTpParser.reassembleLines(resp.lines)
-            val allDtcs = mutableListOf<String>()
-            for (msg in isoTp) {
-                // FIX P0-5: Pass mode=0x03 so DtcDecoder validates response is 43 (positive Mode 03 ack)
-                allDtcs.addAll(com.example.protocol.DtcDecoder.extractDtcs(msg.reconstructedPayloadHex, mode = 0x03))
-            }
-            saveDtcs(allDtcs.distinct(), "CONFIRMED")
+    private val _faultCodeReport = MutableStateFlow<com.example.protocol.FaultCodeReader.Report?>(null)
+    val faultCodeReport: StateFlow<com.example.protocol.FaultCodeReader.Report?> = _faultCodeReport.asStateFlow()
+
+    private val _isReadingFaultCodes = MutableStateFlow(false)
+    val isReadingFaultCodes: StateFlow<Boolean> = _isReadingFaultCodes.asStateFlow()
+
+    private val _faultCodeError = MutableStateFlow<String?>(null)
+    val faultCodeError: StateFlow<String?> = _faultCodeError.asStateFlow()
+
+    /** Reads stored, pending and permanent codes of the engine and the gearbox. Read-only. */
+    fun readFaultCodes() {
+        val transport = activeTransport
+        if (transport == null || !transport.isConnected) {
+            _faultCodeError.value = "Not connected. Connect the adapter and switch the ignition on."
+            return
         }
-    }
-
-    fun fetchPendingDtcs() {
-        val transport = activeTransport ?: return
-        if (!transport.isConnected) return
-
+        if (_isReadingFaultCodes.value) return
+        _isReadingFaultCodes.value = true
+        _faultCodeError.value = null
         viewModelScope.launch {
-            val resp = transport.sendCommand("07", 5000L)
-            val isoTp = com.example.protocol.IsoTpParser.reassembleLines(resp.lines)
-            val allDtcs = mutableListOf<String>()
-            for (msg in isoTp) {
-                // FIX P0-5: Pass mode=0x07 so DtcDecoder validates response is 47 (positive Mode 07 ack)
-                allDtcs.addAll(com.example.protocol.DtcDecoder.extractDtcs(msg.reconstructedPayloadHex, mode = 0x07))
+            try {
+                val report = com.example.protocol.FaultCodeReader.read(System.currentTimeMillis()) { header, rxId, command, timeoutMs ->
+                    obdScheduler.askEcu(transport, header, rxId, command, timeoutMs).lines
+                }
+                _faultCodeReport.value = report
+                for (kind in com.example.protocol.FaultCodeReader.Kind.entries) saveDtcs(report.codes(kind), kind.status)
+                if (report.engineAnswered && !bluetoothManager.isSimulationMode) {
+                    settingsRepository.setLastFaultCheck(
+                        com.example.data.SettingsRepository.FaultCheck(
+                            report.atMs,
+                            report.codes(com.example.protocol.FaultCodeReader.Kind.STORED).size,
+                            report.codes(com.example.protocol.FaultCodeReader.Kind.PENDING).size
+                        )
+                    )
+                }
+            } finally {
+                _isReadingFaultCodes.value = false
             }
-            saveDtcs(allDtcs.distinct(), "PENDING")
         }
     }
 
@@ -1958,22 +1963,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun saveDtcs(dtcs: List<String>, status: String) {
-        // FIX P0-6: Use the explicitly known vehicle (current session -> active selection).
-        // Do NOT silently fall back to "first vehicle in the database" - that previously caused
-        // DTCs read from one vehicle to be associated with another vehicle in a multi-vehicle garage.
+        // Never guess the car: without a selected car the codes are saved without one, not thrown away.
         val currentSession = recordingManager.currentSessionMetadata.value
         val vehicleId: String? = currentSession?.vehicleId ?: activeVehicleId.value
-
-        if (vehicleId == null) {
-            // No active vehicle context. Refuse to silently attach diagnostic data to an
-            // arbitrary vehicle. Surface a user-visible message instead.
-            android.util.Log.w(
-                "MainViewModel",
-                "saveDtcs: No active vehicle - ${dtcs.size} DTC(s) NOT saved to avoid misattribution."
-            )
-            return
-        }
-
         val tripId = currentSession?.sessionId
         val timestamp = System.currentTimeMillis()
 
@@ -2173,6 +2165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (autoRecoveryStarted) return
         autoRecoveryStarted = true
         viewModelScope.launch {
+            runCatching { recordingManager.removeExpiredTrips() }
             val summary = try {
                 // Resume window: journals cut off moments ago may belong to a drive still
                 // running - the supervisors resume those; everything older is recovered now.
@@ -2637,13 +2630,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val timestamp: Long = System.currentTimeMillis()
     )
 
-    data class UdsModuleDtcSummary(
-        val header: String,
-        val moduleName: String,
-        val dtcs: List<com.example.protocol.UdsDtcRecord>,
-        val status: String
-    )
-
     private val _udsDiscoveredDids = MutableStateFlow<List<UdsDiscoveredDid>>(emptyList())
     val udsDiscoveredDids: StateFlow<List<UdsDiscoveredDid>> = _udsDiscoveredDids.asStateFlow()
 
@@ -2655,12 +2641,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _udsScanStatusText = MutableStateFlow("Ready to scan UDS DIDs")
     val udsScanStatusText: StateFlow<String> = _udsScanStatusText.asStateFlow()
-
-    private val _udsMultiEcuDtcSummaries = MutableStateFlow<List<UdsModuleDtcSummary>>(emptyList())
-    val udsMultiEcuDtcSummaries: StateFlow<List<UdsModuleDtcSummary>> = _udsMultiEcuDtcSummaries.asStateFlow()
-
-    private val _isMultiEcuDtcScanning = MutableStateFlow(false)
-    val isMultiEcuDtcScanning: StateFlow<Boolean> = _isMultiEcuDtcScanning.asStateFlow()
 
     private var udsScanJob: Job? = null
 
@@ -2758,90 +2738,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         udsScanJob?.cancel()
         _isUdsScanning.value = false
         _udsScanStatusText.value = "Scan stopped by user"
-    }
-
-    fun scanFullVehicleUdsDtcs() {
-        val transport = bluetoothManager.currentTransport() ?: return
-        if (!transport.isConnected || _isMultiEcuDtcScanning.value) return
-
-        viewModelScope.launch(Dispatchers.IO) {
-            _isMultiEcuDtcScanning.value = true
-            val summaries = mutableListOf<UdsModuleDtcSummary>()
-            val allExtractedDtcs = mutableListOf<String>()
-
-            try {
-                for (header in com.example.protocol.CodingLabCodec.ALL_MODULE_HEADERS) {
-                    val moduleName = com.example.protocol.CodingLabCodec.ecuNameForHeader(header)
-                    val expectedRx = com.example.model.KylaqProtocolProfile.getExpectedRxId(header)
-                    transport.sendCommand("ATSH $header", 900L)
-                    if (expectedRx != null && !header.startsWith("7E")) {
-                        val craResp = transport.sendCommand("ATCRA $expectedRx", 900L)
-                        if (craResp.rawText.contains("?") || craResp.status != com.example.model.ResponseStatus.OK) {
-                            transport.sendCommand("ATCM 700", 900L)
-                            transport.sendCommand("ATCF 700", 900L)
-                        }
-                    } else {
-                        val resetResp = transport.sendCommand("ATCRA", 900L)
-                        transport.sendCommand("ATAR", 900L)
-                        if (resetResp.rawText.contains("?") || resetResp.status != com.example.model.ResponseStatus.OK) {
-                            transport.sendCommand("ATCM 000", 900L)
-                            transport.sendCommand("ATCF 000", 900L)
-                        }
-                    }
-
-                    // 19 02 09: UDS ReadDTCInformation reportDTCByStatusMask (0x09: confirmed + pending)
-                    val resp = transport.sendCommand("19 02 09", 2500L)
-                    val raw = resp.rawText.ifBlank { resp.lines.joinToString(" ") }
-                    val dtcs = com.example.protocol.DtcDecoder.extractUdsDtcs(raw)
-
-                    val statusStr = when {
-                        resp.status == com.example.model.ResponseStatus.NO_DATA || raw.contains("NO DATA") ->
-                            "NO RESPONSE / OFFLINE"
-                        resp.status == com.example.model.ResponseStatus.TIMEOUT || raw.contains("TIMEOUT") ->
-                            "TIMEOUT (Gated)"
-                        raw.contains("7F 19") || raw.contains("7F19") ->
-                            "SESSION RESTRICTED"
-                        dtcs.isNotEmpty() ->
-                            "${dtcs.size} DTC(s) DETECTED"
-                        resp.status == com.example.model.ResponseStatus.OK && (raw.contains("59") || resp.lines.any { it.contains("59") }) ->
-                            "HEALTHY (0 DTCs)"
-                        else ->
-                            "NO RESPONSE / OFFLINE"
-                    }
-
-                    summaries.add(
-                        UdsModuleDtcSummary(
-                            header = header,
-                            moduleName = moduleName,
-                            dtcs = dtcs,
-                            status = statusStr
-                        )
-                    )
-
-                    for (d in dtcs) {
-                        allExtractedDtcs.add(d.formattedCode)
-                    }
-                }
-                transport.sendCommand("ATSH 7E0", 900L)
-                transport.sendCommand("ATAR", 900L)
-                transport.sendCommand("ATCRA", 900L)
-                _udsMultiEcuDtcSummaries.value = summaries
-                if (allExtractedDtcs.isNotEmpty()) {
-                    saveDtcs(allExtractedDtcs.distinct(), "CONFIRMED (UDS Multi-ECU)")
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("MainViewModel", "scanFullVehicleUdsDtcs error: ${e.message}")
-            } finally {
-                _isMultiEcuDtcScanning.value = false
-                runCatching {
-                    val transport = bluetoothManager.currentTransport()
-                    if (transport != null && transport.isConnected) {
-                        transport.sendCommand("ATSH 7E0", 900L)
-                        transport.sendCommand("ATAR", 900L)
-                    }
-                }
-            }
-        }
     }
 
     /** Read-only UDS 0x22 explorer (SafetyValidator blocks every write service). */
@@ -2984,9 +2880,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         triggerImmediateBackup()
     }
 
+    /** Hides the trip for 30 days; a trip that can't be kept that way is removed at once. */
     fun deleteRecording(sessionId: String) {
+        viewModelScope.launch {
+            if (!recordingManager.tripRepository.markDeleted(sessionId, System.currentTimeMillis())) recordingManager.deleteRecording(sessionId)
+            triggerImmediateBackup()
+        }
+    }
+
+    fun restoreDeletedTrip(sessionId: String) {
+        viewModelScope.launch { recordingManager.tripRepository.restoreDeleted(sessionId) }
+    }
+
+    fun deleteTripForGood(sessionId: String) {
         recordingManager.deleteRecording(sessionId)
         triggerImmediateBackup()
+    }
+
+    private val _fullTanks = MutableStateFlow<com.example.analysis.FullTankCheck.Result?>(null)
+    val fullTanks: StateFlow<com.example.analysis.FullTankCheck.Result?> = _fullTanks.asStateFlow()
+    private var fullTankJob: Job? = null
+
+    /** Compares pumped with calculated litres for the last full tanks, one trip in memory at a time. */
+    fun refreshFullTanks() {
+        fullTankJob?.cancel()
+        fullTankJob = viewModelScope.launch(Dispatchers.IO) {
+            val repo = recordingManager.tripRepository
+            // A trip entered by hand holds invented values and proves nothing about the fuel rate.
+            val trips = repo.allTripsChronological().filter { !it.adapterName.startsWith("Manual Entry") }
+            val slack = 3 * 86_400_000L
+            val result = com.example.analysis.FullTankCheck.compare(fuelLogRepository.entries()) { fromMs, toMs, each ->
+                for (t in trips) {
+                    if (t.startTimestamp > toMs + slack || (t.endTimestamp ?: t.startTimestamp) < fromMs - slack) continue
+                    each(repo.samplesForTripPids(t.id, listOf("01A6", "015E", "019D")).mapNotNull { s ->
+                        s.numericValue?.let { com.example.analysis.FullTankCheck.Row(s.timestamp, com.example.analysis.TripFuelSummary.normalizePidKey(s.pid), it) }
+                    })
+                }
+            }
+            _fullTanks.value = result
+            settingsRepository.setPumpFactor(result.factor?.let { com.example.data.SettingsRepository.PumpFactor(it, result.usedTanks) })
+        }
+    }
+
+    private val _engineTests = MutableStateFlow<com.example.protocol.EngineTestReader.Report?>(null)
+    val engineTests: StateFlow<com.example.protocol.EngineTestReader.Report?> = _engineTests.asStateFlow()
+    private val _isReadingEngineTests = MutableStateFlow(false)
+    val isReadingEngineTests: StateFlow<Boolean> = _isReadingEngineTests.asStateFlow()
+    private val _engineTestError = MutableStateFlow<String?>(null)
+    val engineTestError: StateFlow<String?> = _engineTestError.asStateFlow()
+
+    /** Reads the engine's own test results. Only while standing: it asks up to about 40 questions. */
+    fun readEngineTests() {
+        val transport = activeTransport
+        _engineTestError.value = when {
+            transport == null || !transport.isConnected -> "Not connected. Connect the adapter and switch the ignition on."
+            (liveNumericMap.value["010D"] ?: 0.0) > 0.0 -> "Only while the car is standing, so the recording of the drive is not slowed down."
+            else -> null
+        }
+        if (transport == null || _engineTestError.value != null || _isReadingEngineTests.value) return
+        _isReadingEngineTests.value = true
+        viewModelScope.launch {
+            try {
+                _engineTests.value = com.example.protocol.EngineTestReader.read(System.currentTimeMillis()) { command ->
+                    obdScheduler.askEcu(transport, "7E0", "7E8", command, 2500L).lines
+                }
+            } finally {
+                _isReadingEngineTests.value = false
+            }
+        }
     }
 
     private val _isMerging = MutableStateFlow(false)
@@ -3261,8 +3222,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             emptyList()
         }
-        val dtcString = if (dtcRecords.isEmpty()) "No active DTCs were detected by the application." 
-            else dtcRecords.joinToString("\n") { "${it.code}: ${it.description} (${it.status})" }
+        val dtcString = if (dtcRecords.isEmpty()) {
+            if (settingsRepository.lastFaultCheck.value == null) "Fault codes were not read yet."
+            else "No fault codes were reported at the last check."
+        } else dtcRecords.distinctBy { it.code to it.status }.joinToString("\n") { "${it.code}: ${it.description} (${it.status})" }
 
         val verificationState = protocolVerificationResult.value?.health?.name ?: "Not verified"
         

@@ -68,7 +68,9 @@ fun FuelCostsScreen(
     LaunchedEffect(refresh, fuelChangeTick, refuelEvents) {
         sinceRefuel = viewModel.sinceRefuelStats()
         viewModel.refreshOverfillAuditAndTankCapacity()
+        viewModel.refreshFullTanks()
     }
+    val fullTanks by viewModel.fullTanks.collectAsState()
 
     // Driving Data, the cluster's three tabs (owner 2026-09-19, infotainment photo): SINCE START
     // is the live session, SINCE REFUEL the detected-event window, LONG-TERM everything recorded.
@@ -147,6 +149,10 @@ fun FuelCostsScreen(
                     tab = ddTab,
                     onTab = { ddTab = it }
                 )
+            }
+
+            fullTanks?.takeIf { it.tanks.isNotEmpty() }?.let { result ->
+                item(key = "full-tank-check") { FullTankCard(result) }
             }
 
             val pendingOverfills = overfillAuditItems.filter { it.needsUserConfirmation }
@@ -701,6 +707,44 @@ private fun RefuelTrackerCard(
                 }
             }
         }
+    }
+}
+
+/** Litres pumped against litres calculated, per full tank. */
+@Composable
+private fun FullTankCard(result: com.example.analysis.FullTankCheck.Result) {
+    val grey = Color(0xFF8E8E93)
+    Column(Modifier.fillMaxWidth().background(Color(0xFF1C1C1E), RoundedCornerShape(14.dp)).padding(14.dp)) {
+        Text("Full tank check", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            result.factor?.let {
+                "The pump gives %.1f %% %s fuel than the app calculates (%d full tank%s).".format(
+                    kotlin.math.abs(it - 1.0) * 100.0, if (it >= 1.0) "more" else "less", result.usedTanks, if (result.usedTanks == 1) "" else "s"
+                )
+            } ?: "No full tank could be compared yet. Fill up to the first click, enter the litres and the odometer, and record all drives in between.",
+            color = Color.White, fontSize = 12.sp
+        )
+        result.tanks.takeLast(4).reversed().forEach { t ->
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "%s: %.0f km, pumped %.1f L, calculated %.1f L".format(com.example.data.RecordTime.display(t.filledMs).take(11), t.toKm - t.fromKm, t.pumpL, t.appL),
+                color = grey, fontSize = 12.sp
+            )
+            Text(
+                when (t.verdict) {
+                    com.example.analysis.FullTankCheck.Verdict.USED ->
+                        "Real mileage %.1f km/L".format((t.toKm - t.fromKm) / t.pumpL)
+                    com.example.analysis.FullTankCheck.Verdict.OVERFILLED -> "Not used: filled past the first click"
+                    com.example.analysis.FullTankCheck.Verdict.NOT_ENOUGH_RECORDED ->
+                        "Not used: only %.0f of %.0f km recorded".format(t.recordedKm, t.toKm - t.fromKm)
+                    com.example.analysis.FullTankCheck.Verdict.IMPLAUSIBLE -> "Not used: check litres and odometer of this receipt"
+                },
+                color = if (t.verdict == com.example.analysis.FullTankCheck.Verdict.USED) Color(0xFF34C759) else Color(0xFFFFAB91), fontSize = 12.sp
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text("Recorded values are never changed. Trips show the corrected mileage as an extra line.", color = grey, fontSize = 11.sp)
     }
 }
 

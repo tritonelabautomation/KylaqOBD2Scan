@@ -61,7 +61,7 @@ fun AiDoctorScreen(
 
     val liveDecodedMap by viewModel.liveDecodedMap.collectAsStateWithLifecycle()
     val liveNumericMap by viewModel.liveNumericMap.collectAsStateWithLifecycle()
-    val savedRecordings by viewModel.savedRecordings.collectAsStateWithLifecycle()
+    val savedRecordings by viewModel.shownRecordings.collectAsStateWithLifecycle()
     val vehicleName by viewModel.vehicleName.collectAsStateWithLifecycle()
 
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -202,6 +202,8 @@ fun AiDoctorScreen(
                         report = currentReport,
                         vehicleName = vehicleName,
                         liveDecodedMap = liveDecodedMap,
+                        liveNumericMap = liveNumericMap,
+                        limits = remember { viewModel.settingsRepository.alertThresholds() },
                         onRunAnalysis = { selectedTripId?.let { analyzeTrip(it) } }
                     )
                 }
@@ -245,6 +247,8 @@ private fun HealthReviewTab(
     report: CarDoctorReport?,
     vehicleName: String,
     liveDecodedMap: Map<String, String>,
+    liveNumericMap: Map<String, Double>,
+    limits: com.example.analysis.AlertRules.Thresholds,
     onRunAnalysis: () -> Unit
 ) {
     LazyColumn(
@@ -315,7 +319,8 @@ private fun HealthReviewTab(
 
                     Text(
                         text = report?.drivingSummary
-                            ?: "Live diagnostic monitor is tracking EA211 powertrain parameters. All essential safety limits (coolant < 108°C, voltage > 12.4V) are currently within tolerance.",
+                            ?: if (liveNumericMap.isEmpty()) "No live data. Connect the adapter and switch the ignition on."
+                            else "Live values are shown below. Create a report for a full check.",
                         color = Color.White,
                         fontSize = 13.sp,
                         lineHeight = 18.sp
@@ -326,16 +331,20 @@ private fun HealthReviewTab(
 
         item {
             // Live Status Matrix
+            val rpmNow = liveNumericMap["010C"]
+            val rpmWord = com.example.analysis.LiveStatus.rpm(rpmNow, limits)
+            val coolantWord = com.example.analysis.LiveStatus.coolant(liveNumericMap["0105"], rpmNow, limits)
+            val voltageWord = com.example.analysis.LiveStatus.voltage(liveNumericMap["0142"], rpmNow, limits)
             Text("LIVE TELEMETRY CHECKS", color = CyberCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Spacer(modifier = Modifier.height(4.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HealthMiniCard(title = "Engine RPM", value = liveDecodedMap["010C"] ?: "--", status = "Normal", color = CyberCyan, modifier = Modifier.weight(1f))
-                HealthMiniCard(title = "Coolant Temp", value = liveDecodedMap["0105"] ?: "--", status = "Optimal", color = NeonEmerald, modifier = Modifier.weight(1f))
+                HealthMiniCard(title = "Engine RPM", value = liveDecodedMap["010C"] ?: "--", status = rpmWord.text, color = if (rpmWord.warning) WarningRed else CyberCyan, modifier = Modifier.weight(1f))
+                HealthMiniCard(title = "Coolant Temp", value = liveDecodedMap["0105"] ?: "--", status = coolantWord.text, color = if (coolantWord.warning) WarningRed else NeonEmerald, modifier = Modifier.weight(1f))
             }
             Spacer(modifier = Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HealthMiniCard(title = "ECU Voltage", value = liveDecodedMap["0142"] ?: "--", status = "Charging", color = ElectricAmber, modifier = Modifier.weight(1f))
-                HealthMiniCard(title = "Intake MAP", value = liveDecodedMap["010B"] ?: "--", status = "Nominal", color = Color(0xFF81D4FA), modifier = Modifier.weight(1f))
+                HealthMiniCard(title = "ECU Voltage", value = liveDecodedMap["0142"] ?: "--", status = voltageWord.text, color = if (voltageWord.warning) WarningRed else ElectricAmber, modifier = Modifier.weight(1f))
+                HealthMiniCard(title = "Intake MAP", value = liveDecodedMap["010B"] ?: "--", status = if (liveNumericMap["010B"] == null) "No data" else "Live", color = Color(0xFF81D4FA), modifier = Modifier.weight(1f))
             }
         }
 

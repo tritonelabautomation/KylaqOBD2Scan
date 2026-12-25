@@ -11,8 +11,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 import java.io.InputStream
 import java.io.OutputStream
@@ -44,9 +44,32 @@ interface ElmTransport {
     val deviceAddress: String?
     suspend fun connect(): Boolean
     suspend fun disconnect()
+    /** Closes the link at once without waiting for a running command. */
+    fun closeNow() {}
     suspend fun sendCommand(command: String, timeoutMs: Long = 1500L): ElmResponse
     suspend fun initializeAdapter(initSequence: List<String>): List<Pair<String, ElmResponse>>
     fun setRawLogListener(listener: RawLogListener?)
+}
+
+/**
+ * Runs the blocking [connect] and calls [close] when it takes longer than [limitMs]; closing the socket
+ * is the only way to free a stuck Bluetooth connect. False = the limit was reached.
+ */
+internal suspend fun connectWithLimit(limitMs: Long, close: () -> Unit, connect: () -> Unit): Boolean = coroutineScope {
+    val limitReached = java.util.concurrent.atomic.AtomicBoolean(false)
+    val guard = launch(Dispatchers.IO) {
+        delay(limitMs)
+        limitReached.set(true)
+        runCatching(close)
+    }
+    try {
+        connect()
+    } catch (e: Exception) {
+        if (!limitReached.get()) throw e
+    } finally {
+        guard.cancel()
+    }
+    !limitReached.get()
 }
 
 /**
@@ -99,27 +122,29 @@ class BluetoothElmTransport(
                 // discovery, dashboard). 15s is long enough for a healthy peer
                 // (typical 1-3s) and short enough to surface the failure to the
                 // user before they assume the app is dead.
-                withTimeout(CONNECT_TIMEOUT_MS) {
-                    socket.connect()
+                // The connect call ignores coroutine timeouts, so the limit closes the socket.
+                if (!connectWithLimit(CONNECT_TIMEOUT_MS, close = { socket.close() }) { socket.connect() }) {
+                    connected = false
+                    lastConnectError = "Connection timeout after ${CONNECT_TIMEOUT_MS}ms (peer may be unreachable)"
+                    logRaw(isTx = false, canId = null, text = "Connection timeout after ${CONNECT_TIMEOUT_MS}ms (peer may be unreachable)", status = "TIMEOUT")
+                    return@withContext false
                 }
             }
             inputStream = socket.inputStream
             outputStream = socket.outputStream
             connected = true
             true
-        } catch (e: TimeoutCancellationException) {
-            connected = false
-            lastConnectError = "Connection timeout after ${CONNECT_TIMEOUT_MS}ms (peer may be unreachable)"
-            logRaw(isTx = false, canId = null, text = "Connection timeout after ${CONNECT_TIMEOUT_MS}ms (peer may be unreachable)", status = "TIMEOUT")
-            // Best-effort cleanup of the stuck socket so the next attempt starts fresh
-            try { socket.close() } catch (_: Exception) {}
-            false
         } catch (e: Exception) {
             connected = false
             lastConnectError = e.localizedMessage ?: e.javaClass.simpleName
             logRaw(isTx = false, canId = null, text = "Connection failed: ${e.localizedMessage}", status = "ERROR")
             false
         }
+    }
+
+    override fun closeNow() {
+        connected = false
+        runCatching { socket.close() }
     }
 
     override suspend fun disconnect() = withContext(Dispatchers.IO) {

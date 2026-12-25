@@ -1,8 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
@@ -26,8 +26,9 @@ fun DtcScannerScreen(
     onBack: () -> Unit
 ) {
     val dtcs by viewModel.recordingManager.tripRepository.dtcRecordsFlow.collectAsState(initial = emptyList())
-    val isMultiEcuScanning by viewModel.isMultiEcuDtcScanning.collectAsState()
-    val multiEcuSummaries by viewModel.udsMultiEcuDtcSummaries.collectAsState()
+    val report by viewModel.faultCodeReport.collectAsState()
+    val reading by viewModel.isReadingFaultCodes.collectAsState()
+    val readError by viewModel.faultCodeError.collectAsState()
     
     Scaffold(
         topBar = {
@@ -59,78 +60,28 @@ fun DtcScannerScreen(
         },
         containerColor = DarkCanvas
     ) { padding ->
-        Column(modifier = Modifier.padding(padding).fillMaxSize().padding(16.dp)) {
-            // Full-Vehicle OEM DTC Scan (Service 0x19)
+        Column(modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
             Button(
-                onClick = { viewModel.scanFullVehicleUdsDtcs() },
+                onClick = { viewModel.readFaultCodes() },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !isMultiEcuScanning,
-                colors = ButtonDefaults.buttonColors(containerColor = NeonEmerald)
+                enabled = !reading,
+                colors = ButtonDefaults.buttonColors(containerColor = CyberCyan)
             ) {
-                if (isMultiEcuScanning) {
+                if (reading) {
                     CircularProgressIndicator(color = Color.Black, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Scanning 9 ECUs (UDS Service 0x19)...", color = Color.Black)
                 } else {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.Black)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Full-Vehicle Multi-ECU OEM Scan (Service 0x19)", color = Color.Black, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            if (multiEcuSummaries.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = DarkSurface)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("MULTI-ECU SCAN SUMMARY", color = CyberCyan, fontWeight = FontWeight.Black, fontSize = 12.sp)
-                        multiEcuSummaries.forEach { summary ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(summary.moduleName, color = TextPrimaryDark, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                                val statusColor = when {
-                                    summary.status.startsWith("HEALTHY") -> NeonEmerald
-                                    summary.dtcs.isNotEmpty() -> WarningRed
-                                    summary.status.contains("RESTRICTED") -> ElectricAmber
-                                    else -> TextSecondaryDark
-                                }
-                                Text(
-                                    summary.status,
-                                    color = statusColor,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Button(
-                    onClick = { viewModel.fetchActiveDtcs() },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = CyberCyan)
-                ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Mode 03 Active")
                 }
-                
-                OutlinedButton(
-                    onClick = { viewModel.fetchPendingDtcs() },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CyberCyan)
-                ) {
-                    Text("Mode 07 Pending")
-                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(if (reading) "Reading..." else "Read fault codes")
+            }
+            readError?.let {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(it, color = WarningRed, fontSize = 12.sp)
+            }
+            report?.let {
+                Spacer(modifier = Modifier.height(12.dp))
+                FaultCodeResult(it)
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -179,27 +130,121 @@ fun DtcScannerScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
             
-            if (dtcs.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No Diagnostic Trouble Codes Found", color = TextSecondaryDark)
-                }
+            EngineTestCard(viewModel)
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Every reading stays stored; the list shows each code once with its first and last time.
+            val saved = dtcs.groupBy { it.code to it.status }.values.map { rows -> rows.maxBy { it.timestamp } to rows.minOf { it.timestamp } }
+            if (saved.isEmpty()) {
+                Text("No saved fault codes.", color = TextSecondaryDark)
             } else {
-                LazyColumn {
-                    items(dtcs) { dtc ->
-                        Card(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            colors = CardDefaults.cardColors(containerColor = DarkSurface)
-                        ) {
-                            Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Warning, contentDescription = null, tint = WarningRed, modifier = Modifier.size(32.dp))
-                                Spacer(modifier = Modifier.width(16.dp))
-                                Column {
-                                    Text(dtc.code, style = MaterialTheme.typography.titleLarge, color = WarningRed, fontWeight = FontWeight.Bold)
-                                    Text(dtc.description, color = TextPrimaryDark)
-                                    Text("Status: ${dtc.status}", color = TextSecondaryDark, style = MaterialTheme.typography.bodySmall)
-                                }
+                Text("Saved fault codes", color = TextPrimaryDark, fontWeight = FontWeight.Bold)
+                saved.forEach { (dtc, firstMs) ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        colors = CardDefaults.cardColors(containerColor = DarkSurface)
+                    ) {
+                        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = WarningRed, modifier = Modifier.size(32.dp))
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Column {
+                                Text(dtc.code, style = MaterialTheme.typography.titleLarge, color = WarningRed, fontWeight = FontWeight.Bold)
+                                Text(dtc.description, color = TextPrimaryDark)
+                                Text("Status: ${dtc.status}", color = TextSecondaryDark, style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "Last seen ${com.example.data.RecordTime.display(dtc.timestamp)}" +
+                                        if (firstMs < dtc.timestamp) ", first seen ${com.example.data.RecordTime.display(firstMs)}" else "",
+                                    color = TextSecondaryDark, style = MaterialTheme.typography.bodySmall
+                                )
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The engine's own test results and the values it kept from the moment of a fault. */
+@Composable
+private fun EngineTestCard(viewModel: MainViewModel) {
+    val report by viewModel.engineTests.collectAsState()
+    val reading by viewModel.isReadingEngineTests.collectAsState()
+    val error by viewModel.engineTestError.collectAsState()
+    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = DarkSurface)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Engine test results", color = TextPrimaryDark, fontWeight = FontWeight.Bold)
+            Text("The engine tests itself while driving. Read the results while the car is standing.", color = TextSecondaryDark, fontSize = 12.sp)
+            Button(
+                onClick = { viewModel.readEngineTests() },
+                enabled = !reading,
+                colors = ButtonDefaults.buttonColors(containerColor = CyberCyan)
+            ) { Text(if (reading) "Reading..." else "Read test results") }
+            error?.let { Text(it, color = WarningRed, fontSize = 12.sp) }
+            report?.let { r ->
+                if (!r.answered) {
+                    Text("No answer, so nothing is known. Is the ignition on?", color = ElectricAmber, fontSize = 12.sp)
+                } else {
+                    Text(
+                        r.frozenCode?.let { "Values kept when $it occurred" } ?: "No values kept from a fault.",
+                        color = if (r.frozenCode != null) WarningRed else TextSecondaryDark, fontSize = 12.sp
+                    )
+                    r.frozen.forEach { TestRow(it.label, it.text, TextPrimaryDark) }
+                    if (r.tests.isEmpty()) Text("The engine reports no test results.", color = TextSecondaryDark, fontSize = 12.sp)
+                    r.tests.forEach { t ->
+                        TestRow(
+                            "${t.name}, ${t.testName}",
+                            when {
+                                t.notRun -> "not run yet"
+                                t.passed -> "passed"
+                                else -> "outside limits"
+                            } + if (t.notRun) "" else " (${t.value}, limits ${t.min} to ${t.max})",
+                            when {
+                                t.notRun -> TextSecondaryDark
+                                t.passed -> Color(0xFF34C759)
+                                else -> WarningRed
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TestRow(label: String, value: String, color: Color) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = TextPrimaryDark, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(value, color = color, fontSize = 12.sp)
+    }
+}
+
+/** What each control unit answered; "no codes" only where it really answered. */
+@Composable
+private fun FaultCodeResult(report: com.example.protocol.FaultCodeReader.Report) {
+    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = DarkSurface)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Checked ${com.example.data.RecordTime.display(report.atMs)}", color = TextPrimaryDark, fontWeight = FontWeight.Bold)
+            report.readings.groupBy { it.module }.forEach { (module, readings) ->
+                Text(module.name, color = CyberCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                if (readings.all { it.answer == com.example.protocol.FaultCodeReader.Answer.NO_ANSWER }) {
+                    Text(
+                        if (module.header == "7E0") "No answer, so nothing is known. Is the ignition on?" else "No answer.",
+                        color = ElectricAmber, fontSize = 12.sp
+                    )
+                } else readings.forEach { r ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(r.kind.label, color = TextPrimaryDark, fontSize = 12.sp)
+                        Text(
+                            when (r.answer) {
+                                com.example.protocol.FaultCodeReader.Answer.ANSWERED -> if (r.codes.isEmpty()) "No codes" else r.codes.joinToString(", ")
+                                com.example.protocol.FaultCodeReader.Answer.REFUSED -> "Not supported"
+                                com.example.protocol.FaultCodeReader.Answer.NO_ANSWER -> "No answer"
+                            },
+                            color = if (r.codes.isNotEmpty()) WarningRed else TextSecondaryDark, fontSize = 12.sp
+                        )
                     }
                 }
             }

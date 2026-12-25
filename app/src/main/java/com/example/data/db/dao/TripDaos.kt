@@ -27,6 +27,13 @@ interface TripDao {
     @Query("UPDATE trips SET mergedIntoId = NULL WHERE id = :childId AND mergedIntoId = :parentId")
     suspend fun releaseChild(parentId: String, childId: String): Int
 
+    /** Hides a trip as deleted. Never touches a trip behind a merged one or one that has originals behind it. */
+    @Query("UPDATE trips SET mergedIntoId = :mark WHERE id = :tripId AND mergedIntoId IS NULL AND NOT EXISTS (SELECT 1 FROM trips c WHERE c.mergedIntoId = :tripId)")
+    suspend fun markDeleted(tripId: String, mark: String): Int
+
+    @Query("UPDATE trips SET mergedIntoId = NULL WHERE id = :tripId AND mergedIntoId LIKE 'deleted:%'")
+    suspend fun restoreDeleted(tripId: String): Int
+
     @Query("SELECT * FROM trips WHERE id = :tripId LIMIT 1")
     suspend fun getTripById(tripId: String): TripEntity?
 

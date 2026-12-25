@@ -143,6 +143,16 @@ class SinceRefuelStatsTest {
 
     private fun row(ts: Long, pid: String, v: Double?) = SinceRefuelStats.Row(ts, pid, v)
 
+    /** One value every 6 seconds, as the car delivers them. */
+    private fun steady(pid: String, v: Double, untilMs: Long) = (0..untilMs step 6_000L).map { row(it, pid, v) }
+
+    @Test
+    fun aStopInsideATripBurnsNothing() {
+        // Engine off for an hour: only the 15 seconds after the last value can still count.
+        val stats = SinceRefuelStats.summarize(listOf(row(0, "015E", 1.0), row(3_600_000, "015E", 1.0)))
+        assertEquals(15.0 / 3600.0, stats.fuelLiters, 1e-9)
+    }
+
     @Test
     fun distanceUsesTheMonotonicOdometerMax() {
         // Raw 01A6 frames regress on CAN/ELM transients (ledger 8.5: 3495.2 then 3490.9 then
@@ -163,10 +173,7 @@ class SinceRefuelStatsTest {
         // 0.30 g/s idle for one hour = 1.08 kg = 1.4497 L at 0.745 kg/L - the same constant and
         // arithmetic the app's PID screen prints as "0.30 g/s ~ 1.45 L/h".
         val stats = SinceRefuelStats.summarize(
-            listOf(
-                row(0, "019D", 0.30),
-                row(3_600_000, "019D", 0.30)
-            )
+            steady("019D", 0.30, 3_600_000)
         )
         assertEquals(0.30 * 3.6 / 0.745, stats.fuelLiters, 1e-9)
         assertEquals(3600L, stats.durationSec)
@@ -175,7 +182,7 @@ class SinceRefuelStatsTest {
     @Test
     fun volumeFlowIsTakenDirectly() {
         val stats = SinceRefuelStats.summarize(
-            listOf(row(0, "015E", 2.0), row(1_800_000, "015E", 2.0))
+            steady("015E", 2.0, 1_800_000)
         )
         assertEquals(1.0, stats.fuelLiters, 1e-9)
     }
@@ -183,12 +190,7 @@ class SinceRefuelStatsTest {
     @Test
     fun economyAndAverageSpeedFollowFromTheTwo() {
         val stats = SinceRefuelStats.summarize(
-            listOf(
-                row(0, "01A6", 3500.0),
-                row(0, "019D", 1.0),
-                row(3_600_000, "019D", 1.0),
-                row(3_600_000, "01A6", 3510.0)
-            )
+            listOf(row(0, "01A6", 3500.0)) + steady("019D", 1.0, 3_600_000) + row(3_600_000, "01A6", 3510.0)
         )
         assertEquals(10.0, stats.distanceKm, 1e-9)
         assertEquals(10.0 / (3.6 / 0.745), stats.kmL!!, 1e-6)

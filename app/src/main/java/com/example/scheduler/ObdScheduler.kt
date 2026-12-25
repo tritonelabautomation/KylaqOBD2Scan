@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -189,6 +190,29 @@ class ObdScheduler(
     private val queryGapEwmaMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val lastQueryAttemptMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    /** One user of the adapter at a time: a request and the address it goes to belong together. */
+    private val adapterLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Sends one request to one control unit between two polling requests. Polling waits only for this
+     * request and then carries on with its own address.
+     */
+    suspend fun askEcu(
+        transport: ElmTransport,
+        header: String,
+        rxId: String,
+        command: String,
+        timeoutMs: Long
+    ): com.example.bluetooth.ElmResponse = adapterLock.withLock {
+        if (!_isPolling.value) {
+            // The adapter may have been set up again since the last request: send the address anew.
+            currentCanHeader = ""
+            currentRxFilter = ""
+        }
+        applyCanHeaderAndFilter(transport, header, rxId)
+        transport.sendCommand(command, timeoutMs)
+    }
+
     private suspend fun applyCanHeaderAndFilter(
         transport: ElmTransport,
         desiredHeader: String,
@@ -302,7 +326,7 @@ class ObdScheduler(
 
                     if (now - lastTime >= intervalMs) {
                         lastPollTimeMap[pidDef.id] = now
-                        executePidQuery(transport, pidDef)
+                        adapterLock.withLock { executePidQuery(transport, pidDef) }
 
                         val interCommandDelay = when (speedMode) {
                             PollingSpeedMode.SAFE -> 100L
@@ -332,42 +356,44 @@ class ObdScheduler(
                 }
                 if (unresolvedDef != null) {
                     lastProbeTimeMap[unresolvedDef.id] = nowProbe
-                    val probeHeader = when {
-                        unresolvedDef.canHeader.isNotBlank() -> com.example.model.KylaqProtocolProfile.getPhysicalRequestId(unresolvedDef.canHeader)
-                        else -> com.example.model.KylaqProtocolProfile.FUNCTIONAL_REQUEST_ID
-                    }
-                    val probeRx = unresolvedDef.expectedRxId.ifBlank { null }
-                    applyCanHeaderAndFilter(transport, probeHeader, probeRx)
+                    adapterLock.withLock {
+                        val probeHeader = when {
+                            unresolvedDef.canHeader.isNotBlank() -> com.example.model.KylaqProtocolProfile.getPhysicalRequestId(unresolvedDef.canHeader)
+                            else -> com.example.model.KylaqProtocolProfile.FUNCTIONAL_REQUEST_ID
+                        }
+                        val probeRx = unresolvedDef.expectedRxId.ifBlank { null }
+                        applyCanHeaderAndFilter(transport, probeHeader, probeRx)
 
-                    val probeCmd = if (unresolvedDef.service.equals("22", ignoreCase = true) && unresolvedDef.pid.length == 4) {
-                        "22 ${unresolvedDef.pid.substring(0, 2)} ${unresolvedDef.pid.substring(2, 4)}"
-                    } else {
-                        unresolvedDef.id
-                    }
-                    val resp = runCatching { transport.sendCommand(probeCmd, 1200L) }.getOrNull()
-                    when (resp?.status) {
-                        com.example.model.ResponseStatus.OK -> {
-                            val isNegative = resp.lines.any { it.trim().startsWith("7F") || it.contains(" 7F ") } ||
-                                resp.rawText.contains("7F")
-                            if (isNegative) {
+                        val probeCmd = if (unresolvedDef.service.equals("22", ignoreCase = true) && unresolvedDef.pid.length == 4) {
+                            "22 ${unresolvedDef.pid.substring(0, 2)} ${unresolvedDef.pid.substring(2, 4)}"
+                        } else {
+                            unresolvedDef.id
+                        }
+                        val resp = runCatching { transport.sendCommand(probeCmd, 1200L) }.getOrNull()
+                        when (resp?.status) {
+                            com.example.model.ResponseStatus.OK -> {
+                                val isNegative = resp.lines.any { it.trim().startsWith("7F") || it.contains(" 7F ") } ||
+                                    resp.rawText.contains("7F")
+                                if (isNegative) {
+                                    capabilityManager.markPidStatus(unresolvedDef.id, CapabilityStatus.NOT_SUPPORTED)
+                                } else {
+                                    executePidQuery(transport, unresolvedDef)
+                                }
+                            }
+                            com.example.model.ResponseStatus.NO_DATA ->
                                 capabilityManager.markPidStatus(unresolvedDef.id, CapabilityStatus.NOT_SUPPORTED)
-                            } else {
-                                executePidQuery(transport, unresolvedDef)
+                            else -> {
+                                if (unresolvedDef.service.equals("22", ignoreCase = true)) {
+                                    capabilityManager.markPidStatus(unresolvedDef.id, CapabilityStatus.NOT_SUPPORTED)
+                                } else {
+                                    capabilityManager.markPidStatus(unresolvedDef.id, CapabilityStatus.TIMEOUT)
+                                }
                             }
                         }
-                        com.example.model.ResponseStatus.NO_DATA ->
-                            capabilityManager.markPidStatus(unresolvedDef.id, CapabilityStatus.NOT_SUPPORTED)
-                        else -> {
-                            if (unresolvedDef.service.equals("22", ignoreCase = true)) {
-                                capabilityManager.markPidStatus(unresolvedDef.id, CapabilityStatus.NOT_SUPPORTED)
-                            } else {
-                                capabilityManager.markPidStatus(unresolvedDef.id, CapabilityStatus.TIMEOUT)
-                            }
+                        // Crucial: immediately restore default powertrain filter after non-powertrain probe!
+                        if (probeHeader != "7E0" && probeHeader != "7DF") {
+                            applyCanHeaderAndFilter(transport, "7E0", "7E8")
                         }
-                    }
-                    // Crucial: immediately restore default powertrain filter after non-powertrain probe!
-                    if (probeHeader != "7E0" && probeHeader != "7DF") {
-                        applyCanHeaderAndFilter(transport, "7E0", "7E8")
                     }
                     delay(60)
                 }

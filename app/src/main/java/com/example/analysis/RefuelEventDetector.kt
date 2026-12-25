@@ -302,6 +302,7 @@ object SinceRefuelStats {
     }
 
     private const val FUEL_DENSITY_KG_L = 0.745
+    private const val MAX_GAP_MS = 15_000L
 
     fun summarize(rows: List<Row>): Stats {
         val sorted = rows.sortedBy { it.tsMs }
@@ -347,6 +348,7 @@ object SinceRefuelStats {
 
     private fun commitRate(prevTs: Long?, ts: Long, rate: Double?): Double? {
         if (prevTs == null || rate == null || ts <= prevTs) return null
-        return rate * (ts - prevTs) / 3_600_000.0
+        // Same limit as the trip total: a stop or a lost link inside a trip burns nothing.
+        return rate * (ts - prevTs).coerceAtMost(MAX_GAP_MS) / 3_600_000.0
     }
 }

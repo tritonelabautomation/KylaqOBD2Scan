@@ -721,7 +721,7 @@ fun MainApp(viewModel: MainViewModel) {
                     }
                     items.sortedByDescending { it.first }.take(6).map { it.second }
                 }
-                val allDtcs by viewModel.recordingManager.tripRepository.dtcRecordsFlow.collectAsState(initial = emptyList())
+                val lastFaultCheck by viewModel.settingsRepository.lastFaultCheck.collectAsState()
                 val currentOdoKm = viewModel.maintenanceRepository.currentOdometerKm()
                 com.example.ui.screens.VehicleProfileScreen(
                     vehicle = vehicle,
@@ -732,7 +732,7 @@ fun MainApp(viewModel: MainViewModel) {
                     ownership = ownershipRows,
                     upcoming = upcomingRows,
                     recent = recentRows,
-                    dtcRecords = allDtcs,
+                    lastFaultCheck = lastFaultCheck,
                     currentOdoKm = currentOdoKm
                 )
             }

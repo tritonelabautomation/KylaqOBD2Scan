@@ -59,7 +59,14 @@ fun RecordingsScreen(
     val tripRows by viewModel.recordingManager.tripRepository.allTripsIncludingChildrenFlow.collectAsState(initial = emptyList())
     val hiddenIds = remember(tripRows) { tripRows.filter { it.mergedIntoId != null }.map { it.id }.toSet() }
     val savedRecordings = remember(allSavedRecordings, hiddenIds) { allSavedRecordings.filter { it.metadata.sessionId !in hiddenIds } }
-    val childrenByParent = remember(tripRows) { tripRows.filter { it.mergedIntoId != null }.groupBy { it.mergedIntoId } }
+    val deletedTrips = remember(tripRows) {
+        tripRows.mapNotNull { t -> com.example.data.DeletedTrips.deletedAt(t.mergedIntoId)?.let { t to it } }.sortedByDescending { it.second }
+    }
+    val childrenByParent = remember(tripRows) {
+        tripRows.filter { it.mergedIntoId != null && com.example.data.DeletedTrips.deletedAt(it.mergedIntoId) == null }.groupBy { it.mergedIntoId }
+    }
+    var showDeleted by remember { mutableStateOf(false) }
+    var deleteForGood by remember { mutableStateOf<com.example.data.db.entities.TripEntity?>(null) }
     val isRecording by viewModel.isRecording.collectAsState()
     val isImporting by viewModel.isImporting.collectAsState()
     val importStatusMessage by viewModel.importStatusMessage.collectAsState()
@@ -579,6 +586,26 @@ fun RecordingsScreen(
                                         if (parentId != null) TextButton(onClick = { restoreCandidate = parentId to child.id }) { Text("Restore separate trip") }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+            if (deletedTrips.isNotEmpty()) {
+                item(key = "deleted_trips") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                        TextButton(onClick = { showDeleted = !showDeleted }) {
+                            Text((if (showDeleted) "Hide" else "Show") + " recently deleted trips (${deletedTrips.size})", color = CyberCyan)
+                        }
+                        if (showDeleted) deletedTrips.forEach { (trip, deletedMs) ->
+                            Text(
+                                "${trip.title} \u00B7 ${com.example.data.RecordTime.dateTime(trip.startTimeUtc)} \u00B7 " +
+                                    "removed for good in ${com.example.data.DeletedTrips.daysLeft(deletedMs, System.currentTimeMillis())} days",
+                                fontSize = 11.sp, color = TextSecondaryDark
+                            )
+                            Row {
+                                TextButton(onClick = { viewModel.restoreDeletedTrip(trip.id) }) { Text("Restore") }
+                                TextButton(onClick = { deleteForGood = trip }) { Text("Delete for good", color = WarningRed) }
                             }
                         }
                     }
@@ -1114,13 +1141,28 @@ fun RecordingsScreen(
         }
     }
 
+    deleteForGood?.let { trip ->
+        AlertDialog(
+            onDismissRequest = { deleteForGood = null },
+            title = { Text("Delete ${trip.title} for good?") },
+            text = { Text("The trip and its files are removed from the phone. This can't be undone.") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.deleteTripForGood(trip.id); deleteForGood = null }) {
+                    Text("Delete for good", color = WarningRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleteForGood = null }) { Text("Cancel") } }
+        )
+    }
+
     // Delete Confirmation Dialog
     deletingRecording?.let { rec ->
+        val restorable = tripRows.any { it.id == rec.metadata.sessionId } && childrenByParent[rec.metadata.sessionId].isNullOrEmpty()
         AlertDialog(
             onDismissRequest = { deletingRecording = null },
             title = { Text("Delete Trip ${rec.metadata.sessionName}?") },
             text = { Text(
-                (if (audit[rec.metadata.sessionId]?.possibleMergedParent != null)
+                if (restorable) "The trip is hidden and stays on the phone for ${com.example.data.DeletedTrips.KEEP_DAYS} days. Until then you can bring it back under \"recently deleted trips\"." else (if (audit[rec.metadata.sessionId]?.possibleMergedParent != null)
                     "Time and odometer overlap do not prove that the merged trip contains every sample. " else "") +
                     "This permanently removes this trip and its local files. Retained child legs return to the main list. Archive instead if you want to keep the original."
             ) },

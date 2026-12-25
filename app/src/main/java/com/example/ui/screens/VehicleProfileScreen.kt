@@ -34,7 +34,7 @@ fun VehicleProfileScreen(
     ownership: List<Pair<String, String>> = emptyList(),
     upcoming: List<String> = emptyList(),
     recent: List<String> = emptyList(),
-    dtcRecords: List<com.example.data.db.entities.DtcRecordEntity> = emptyList(),
+    lastFaultCheck: com.example.data.SettingsRepository.FaultCheck? = null,
     currentOdoKm: Double? = null
 ) {
     Scaffold(
@@ -142,22 +142,16 @@ fun VehicleProfileScreen(
                     }
                     Divider(color = DarkBorder, modifier = Modifier.padding(bottom = 8.dp))
                     
-                    val activeCount = dtcRecords.count { it.status == "ACTIVE" || it.status == "CONFIRMED" }
-                    val pendingCount = dtcRecords.count { it.status == "PENDING" }
-                    val lastScanStamp = dtcRecords.maxByOrNull { it.timestamp }?.let {
-                        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(it.timestamp))
-                    } ?: "Ready to Scan"
-
                     val healthVerdict = when {
-                        activeCount > 0 -> "$activeCount Active Fault(s)"
-                        pendingCount > 0 -> "$pendingCount Pending Code(s)"
-                        dtcRecords.isNotEmpty() -> "Good · All Systems Normal"
-                        else -> "Good (No Faults Detected)"
+                        lastFaultCheck == null -> "Not checked yet"
+                        lastFaultCheck.stored > 0 -> "${lastFaultCheck.stored} stored fault code(s)"
+                        lastFaultCheck.pending > 0 -> "${lastFaultCheck.pending} pending fault code(s)"
+                        else -> "No fault codes at the last check"
                     }
 
                     ProfileDetailRow("Overall Health", healthVerdict)
-                    ProfileDetailRow("Last Scan", lastScanStamp)
-                    ProfileDetailRow("Active DTCs", if (activeCount > 0 || pendingCount > 0) "$activeCount Active, $pendingCount Pending" else "0 Fault Codes (Clean)")
+                    ProfileDetailRow("Last check", lastFaultCheck?.let { com.example.data.RecordTime.display(it.atMs) } ?: "--")
+                    ProfileDetailRow("Fault codes", lastFaultCheck?.let { "${it.stored} stored, ${it.pending} pending" } ?: "--")
                     
                     Spacer(modifier = Modifier.height(16.dp))
                     Row(

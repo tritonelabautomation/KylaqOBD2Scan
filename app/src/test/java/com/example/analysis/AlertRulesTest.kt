@@ -23,7 +23,10 @@ class AlertRulesTest {
 
     @Test
     fun voltageAlarmsOnBothSidesOfTheChargingWindow() {
-        assertEquals("voltage-low", AlertRules.evaluate(mapOf("0142" to 11.9), t)[0].metric)
+        assertEquals("voltage-low", AlertRules.evaluate(mapOf("0142" to 11.9, "010C" to 800.0), t)[0].metric)
+        // Engine off or unknown: a resting battery is no charging fault.
+        assertTrue(AlertRules.evaluate(mapOf("0142" to 11.9, "010C" to 0.0), t).isEmpty())
+        assertTrue(AlertRules.evaluate(mapOf("0142" to 11.9), t).isEmpty())
         assertEquals("voltage-high", AlertRules.evaluate(mapOf("0142" to 15.9), t)[0].metric)
         assertTrue(AlertRules.evaluate(mapOf("0142" to 13.8), t).isEmpty())
     }

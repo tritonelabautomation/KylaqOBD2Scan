@@ -1967,6 +1967,19 @@ private fun TripFuelLogCard(
                 fontSize = 13.sp
             )
 
+            val pump = remember { com.example.di.AppContainer.settingsRepository.pumpFactor() }
+            if (pump != null && pump.tanks >= 2 && summary.fuelLiters > 0.05 && summary.distanceKm > 0.05) {
+                val litres = summary.fuelLiters * pump.factor
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    String.format(
+                        java.util.Locale.US, "Corrected by your last %d full tanks: %.2f L, %.1f km/L",
+                        pump.tanks, litres, summary.distanceKm / litres
+                    ),
+                    color = NeonEmerald, fontSize = 13.sp
+                )
+            }
+
             // Mandatory Fuel Tank Level % & Brim Detection (Start vs End)
             val startFuel = summary.startFuelPercent
             val endFuel = summary.endFuelPercent

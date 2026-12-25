@@ -410,6 +410,8 @@ object ZipImporter {
             val durationSec = SessionTime.durationSeconds(startTimeUtc, endTimeUtc)
 
             // Restoring over a trip that is still here must not undo its merge link or its notes.
+            // Importing a deleted trip again brings it back.
+            tripRepository.restoreDeleted(sessionId)
             val existing = tripRepository.getTripById(sessionId)
             val tripEntity = TripEntity(
                 id = sessionId,

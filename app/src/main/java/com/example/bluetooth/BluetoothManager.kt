@@ -260,9 +260,9 @@ class BluetoothManager(private val context: Context) {
      * Synchronously marks connection as disconnected when an out-of-range or socket broken event is detected.
      */
     fun markDisconnected(reason: String = "Disconnected") {
-        try {
-            activeTransport = null
-        } catch (_: Exception) {}
+        // Close the socket too: the adapter has one channel, and a half-open link blocks the reconnect.
+        activeTransport?.closeNow()
+        activeTransport = null
         _connectionState.value = ConnectionState.DISCONNECTED
         _connectedDeviceName.value = null
         _statusMessage.value = reason

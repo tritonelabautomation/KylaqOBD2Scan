@@ -2087,6 +2087,17 @@ class RecordingManager(
         }
     }
 
+    /** Removes for good the trips that were deleted more than [DeletedTrips.KEEP_DAYS] days ago. */
+    suspend fun removeExpiredTrips(nowMs: Long = System.currentTimeMillis()): Int = withContext(Dispatchers.IO) {
+        val expired = tripRepository.expiredTripIds(nowMs)
+        for (id in expired) {
+            File(recordingsDir, "session_$id").deleteRecursively()
+            tripRepository.deleteTrip(id)
+        }
+        if (expired.isNotEmpty()) loadSavedRecordings()
+        expired.size
+    }
+
     fun deleteAllRecordings() {
         recordingsDir.listFiles()?.forEach { file ->
             if (file.isDirectory) file.deleteRecursively() else file.delete()

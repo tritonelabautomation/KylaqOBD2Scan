@@ -88,7 +88,7 @@ fun DashboardScreen(
     }
     val vehicleName by viewModel.vehicleName.collectAsState()
     val vehicleVin by viewModel.vehicleVin.collectAsState()
-    val savedRecordings by viewModel.savedRecordings.collectAsState()
+    val savedRecordings by viewModel.shownRecordings.collectAsState()
     
     val selectedCanProtocol by viewModel.selectedCanProtocol.collectAsState()
     val protocolHealth by viewModel.protocolHealth.collectAsState()

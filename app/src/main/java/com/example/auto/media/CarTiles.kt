@@ -274,7 +274,7 @@ object CarTiles {
             else -> {
                 val c = coolant.roundToInt()
                 val level = if (coolant >= thresholds.coolantC) Level.BAD else Level.NORMAL
-                val state = if (coolant >= thresholds.coolantC) "Hot" else "Normal"
+                val state = com.example.analysis.LiveStatus.coolant(coolant, numeric["010C"], thresholds).text
                 Tile(
                     id = "coolant",
                     label = "Engine temp",

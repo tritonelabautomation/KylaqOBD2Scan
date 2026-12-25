@@ -707,4 +707,28 @@ class SettingsRepository(private val context: Context) {
             _savedVin.value = vin
         }
     }
+
+    /** Result of the last fault code check that the engine really answered. Null = never checked. */
+    data class FaultCheck(val atMs: Long, val stored: Int, val pending: Int)
+
+    private val _lastFaultCheck = MutableStateFlow(
+        prefs.getLong("fault_check_at", 0L).takeIf { it > 0L }
+            ?.let { FaultCheck(it, prefs.getInt("fault_check_stored", 0), prefs.getInt("fault_check_pending", 0)) }
+    )
+    val lastFaultCheck: StateFlow<FaultCheck?> = _lastFaultCheck.asStateFlow()
+
+    fun setLastFaultCheck(check: FaultCheck) {
+        prefs.edit().putLong("fault_check_at", check.atMs)
+            .putInt("fault_check_stored", check.stored).putInt("fault_check_pending", check.pending).apply()
+        _lastFaultCheck.value = check
+    }
+
+    /** Pumped litres per calculated litre from the full tanks, and how many tanks it is based on. */
+    data class PumpFactor(val factor: Double, val tanks: Int)
+
+    fun pumpFactor(): PumpFactor? = prefs.getFloat("pump_factor", 0f).takeIf { it > 0f }
+        ?.let { PumpFactor(it.toDouble(), prefs.getInt("pump_factor_tanks", 0)) }
+
+    fun setPumpFactor(factor: PumpFactor?) = prefs.edit()
+        .putFloat("pump_factor", factor?.factor?.toFloat() ?: 0f).putInt("pump_factor_tanks", factor?.tanks ?: 0).apply()
 }
